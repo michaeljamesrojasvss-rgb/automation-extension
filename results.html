@@ -33,6 +33,15 @@
   .hot{font-weight:700}
   label{margin-left:4px}
   .snipbtn{margin-top:4px;padding:1px 6px;font-size:11px}
+  td.det{font-size:12px;min-width:200px;max-width:520px;vertical-align:top}
+  .detbox{max-height:300px;overflow:auto}
+  .detbox .blk{border-bottom:1px solid #e3e3e3;padding:3px 0;margin-bottom:3px}
+  .detbox .blk:last-child{border-bottom:0}
+  td.acts{white-space:nowrap;min-width:120px}
+  td.acts button{display:block;width:100%;margin:2px 0;font-size:12px}
+  .actmsg{white-space:normal;font-size:11px;max-width:170px;margin-top:2px}
+  .actmsg.ok{color:#1a7f1a}
+  .actmsg.bad{color:#c00}
 </style></head>
 <body>
   <h3>Results</h3>
@@ -55,12 +64,17 @@
       <button id="recmp" title="Load a fresher download of the sheet and compare again (no re-check needed)">Re-compare with newer file...</button>
       <input type="file" id="recmpFile" accept=".xlsx" hidden>
     </span>
+    <button id="rpAll" title="Re-process every row listed below, through the queue">Re-process all</button>
+    <button id="csAll" title="Close the Salesforce case of every row listed below">Complete Salesforce all</button>
+    <button id="cnAll" title="Close the Salesforce case of every row listed below as Cancelled">Cancel Salesforce all</button>
     <button id="csv">Download CSV</button>
     <span id="toggles">
       <label><input type="checkbox" id="simple"> <b>Simple view</b> (hide snippet buttons and notes)</label>
       <label><input type="checkbox" id="snips"> Show ALL page snippets (slow with many rows; or use the button on a row)</label>
       <label><input type="checkbox" id="details"> Show details (notes)</label>
     </span>
+    <label title="Do not show the confirmation question for Complete Salesforce and Re-check these rows"><input type="checkbox" id="noask"> Don't ask for confirmation</label>
+    <label title="Off: Complete / Cancel leave cases that are already closed as they are. On: change them anyway"><input type="checkbox" id="force"> Force (change already closed cases)</label>
     <span id="ok"></span>
   </div></div>
   <table id="t"></table>

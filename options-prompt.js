@@ -3,13 +3,7 @@
   const $ = id => document.getElementById(id);
   let P = null, dirtyP = false, dirtyN = false, dirtyM = false, M = null;
 
-  function showView(v) {
-    $("viewStatus").hidden = v !== "status"; $("viewPrompt").hidden = v !== "prompt";
-    $("topStatus").classList.toggle("on", v === "status"); $("topPrompt").classList.toggle("on", v === "prompt");
-    history.replaceState(null, "", v === "prompt" ? "#prompt" : location.pathname);
-  }
-  $("topStatus").onclick = () => showView("status");
-  $("topPrompt").onclick = () => showView("prompt");
+  // switching between the top tabs is done by options-views.js
 
   function flash(msg) { $("pflash").textContent = msg; setTimeout(() => { if ($("pflash").textContent === msg) $("pflash").textContent = ""; }, 2500); }
   function setDirty(v) { dirtyP = v; $("pdirty").textContent = v ? "Unsaved changes" : ""; }
@@ -101,5 +95,5 @@
   getMask().then(m => { M = m; renderMask(); });
 
   getNotes().then(t => { $("ntext").value = t; });
-  getPrompts().then(p => { P = p; renderSelect(); load(); if (location.hash === "#prompt") showView("prompt"); });
+  getPrompts().then(p => { P = p; renderSelect(); load(); });
 })();

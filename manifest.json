@@ -1,24 +1,34 @@
 {
   "manifest_version": 3,
   "name": "WO Status Checker",
-  "version": "3.2",
-  "description": "Checks WO IDs in ServiceChannel then Salesforce; one-click category/read buttons for the Outlook shared inbox; and a Copilot-tab pool that other features can use as an AI API.",
+  "version": "3.4",
+  "description": "Checks WO IDs in ServiceChannel then Salesforce; one-click category/read buttons for the Outlook shared inbox; a Copilot-tab pool that other features can use as an AI API; and a one-step timestamp for Salesforce notes.",
   "permissions": [
     "tabs",
     "scripting",
     "storage",
     "unlimitedStorage",
     "tabGroups",
-    "alarms"
+    "alarms",
+    "contextMenus"
   ],
   "host_permissions": [
     "https://www.servicechannel.com/*",
+    "https://storage.servicechannel.com/*",
     "https://*.officetrax.com/*",
     "https://*.salesforce.com/*",
     "https://*.force.com/*",
     "https://copilot.cloud.microsoft/*",
     "https://m365.cloud.microsoft/chat*"
   ],
+  "optional_host_permissions": [
+    "https://*/*"
+  ],
+  "commands": {
+    "insert-timestamp": {
+      "description": "Insert timestamp in the text box you are typing in (turn it on in Settings > Timestamp)"
+    }
+  },
   "background": {
     "service_worker": "background.js"
   },

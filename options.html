@@ -29,9 +29,17 @@
   .chips button{font:12px Consolas,monospace;padding:2px 8px;cursor:pointer}
   #pdirty{color:#b36b00;font-weight:bold;margin-left:8px}
   #pflash{color:#2a7a2a;margin-left:8px}
+  #viewStamp input[type=text]{min-width:0}
+  #viewStamp .grid{display:grid;grid-template-columns:150px 1fr;gap:8px 12px;align-items:center;margin:10px 0}
+  #spreview{font:15px Consolas,monospace;background:#f4f4f4;border:1px solid #ddd;padding:10px;white-space:pre-wrap;min-height:20px}
+  #sproblems{color:#a4262c;font-size:12.5px;margin-top:4px}
+  #sdirty{color:#b36b00;font-weight:bold;margin-left:8px}
+  #sflash{color:#2a7a2a;margin-left:8px}
+  #ssites,#stest{width:100%;box-sizing:border-box;font:13px/1.45 Consolas,monospace;padding:6px}
+  #ssites{height:70px} #stest{height:90px}
 </style></head>
 <body>
-  <div class="top"><button id="topStatus" class="on">Status lists</button><button id="topPrompt">Email AI prompt</button></div>
+  <div class="top"><button id="topStatus" class="on">Status lists</button><button id="topPrompt">Email AI prompt</button><button id="topStamp">Timestamp</button></div>
   <div id="viewStatus">
   <h2>Status lists</h2>
   <div class="tabs" id="tabs"></div>
@@ -86,8 +94,70 @@
     <div class="row"><button class="act" id="mrun">Mask this text</button><span id="mcount"></span></div>
     <pre id="mout" style="white-space:pre-wrap;background:#f4f4f4;padding:8px;border:1px solid #ddd;min-height:40px"></pre>
   </div>
+  <div id="viewStamp" hidden>
+    <h2>Timestamp</h2>
+    <p class="help">Puts a line like the one below into the text box you are typing in (Salesforce case notes, comments...), then a new line so you can type your note.
+      Choose how to trigger it further down; by default only typing the trigger text works and nothing is shown on the page.</p>
+    <div id="spreview"></div>
+    <div id="sproblems"></div>
+    <div class="row">
+      <button class="act" id="ssave">Save</button>
+      <button class="act" id="sreset">Restore defaults</button>
+      <span id="sdirty"></span><span id="sflash"></span>
+    </div>
+
+    <h3>You</h3>
+    <div class="grid">
+      <label for="sname">Your name</label><input type="text" id="sname" placeholder="e.g. Michael Rojas">
+      <label for="stz">Time zone</label><input type="text" id="stz" list="stzlist" placeholder="America/Chicago">
+      <label for="stzmode">Zone label</label><div><select id="stzmode"></select> <input type="text" id="stztext" style="width:90px" placeholder="CST"></div>
+    </div>
+    <p class="help">The time is converted to this zone whatever your computer's clock is set to. America/Chicago is Central time.</p>
+
+    <h3>Format</h3>
+    <div class="row">
+      <label>Format preset: <select id="spreset"></select></label>
+      <button class="act" id="ssaveNew">Save as new format...</button>
+      <button class="act" id="sdel">Delete format</button>
+    </div>
+    <div class="chips" id="schips"></div>
+    <div class="grid">
+      <label for="stemplate">Template</label><input type="text" id="stemplate" spellcheck="false">
+      <label for="sdate">Date format</label><input type="text" id="sdate" list="sdatelist" spellcheck="false">
+      <label for="stime">Time format</label><input type="text" id="stime" list="stimelist" spellcheck="false">
+    </div>
+    <p class="help">Format letters: YYYY / YY year, MM / M month number, MMM Dec, MMMM December, DD / D day, ddd Mon, dddd Monday,
+      hh / h 12-hour, HH / H 24-hour, mm minutes, ss seconds, A AM/PM, a am/pm. Put other text in [brackets] to keep it as typed.</p>
+    <div class="grid">
+      <label for="spos">Where it goes</label><select id="spos"></select>
+      <label for="safter">After the stamp</label><select id="safter"></select>
+    </div>
+
+    <h3>How to trigger it</h3>
+    <div id="striggers"></div>
+    <div class="grid">
+      <label for="strig">Trigger text</label><input type="text" id="strig" style="max-width:120px" spellcheck="false">
+      <span>Keyboard shortcut</span><div><span id="sshortcut"></span> <button class="act" id="sshortcutset" type="button">Set the key...</button></div>
+    </div>
+
+    <h3>Sites</h3>
+    <p class="help">Where the timestamp works, one per line (e.g. <code>*.force.com</code>). Chrome asks once for any new site when you save. Refresh open tabs after changing this.</p>
+    <textarea id="ssites" spellcheck="false"></textarea>
+
+    <h3>Try it</h3>
+    <p class="help">Uses the settings above even if unsaved. Type <code id="strigshow"></code> here, or click the button.</p>
+    <div class="row"><button class="act" id="stestbtn" type="button">Insert timestamp</button></div>
+    <textarea id="stest" spellcheck="false"></textarea>
+    <datalist id="stzlist"></datalist><datalist id="sdatelist"></datalist><datalist id="stimelist"></datalist>
+  </div>
   <script src="settings.js"></script>
   <script src="prompt.js"></script>
+  <script src="stamp/stamp-config.js"></script>
+  <script src="stamp/stamp-tokens.js"></script>
+  <script src="stamp/stamp-format.js"></script>
+  <script src="stamp/stamp-insert.js"></script>
+  <script src="options-views.js"></script>
   <script src="options.js"></script>
   <script src="options-prompt.js"></script>
+  <script src="options-stamp.js"></script>
 </body></html>

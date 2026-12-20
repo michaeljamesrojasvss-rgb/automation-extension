@@ -2,13 +2,15 @@ const $ = id => document.getElementById(id);
 const PORTAL = { SC: "ServiceChannel", DT: "Dollar Tree" };
 let index = [], runId = null, meta = null, rows = [];
 let renderTimer = null;
-let prefs = { simple: false, allSnips: false, details: false };
+let prefs = { simple: false, allSnips: false, details: false, noAsk: false, force: false };
+const ask = m => prefs.noAsk || confirm(m);
 const openRows = new Set();   // rows whose snippets were opened with the per-row button
 let anyDoneUi = null;
 let view = "all";
 function applyPrefs() {
   $("simple").checked = prefs.simple; $("snips").checked = prefs.allSnips; $("details").checked = prefs.details;
   $("snips").disabled = $("details").disabled = prefs.simple;
+  $("noask").checked = !!prefs.noAsk; $("force").checked = !!prefs.force;
 }
 const savePrefs = () => chrome.storage.local.set({ viewPrefs: prefs });
 
@@ -126,7 +128,7 @@ function reportRows(d) {
 function buildDiff(thead, tbody) {
   const o = meta.origin, d = diffData();
   const hasCust = o.items.some(i => i.cust);
-  const heads = ["Row", "WO"].concat(hasCust ? ["Customer"] : [], ["In the file now", "Found", "Change", "Why"]);
+  const heads = ["Row", "WO", "Actions"].concat(hasCust ? ["Customer"] : [], ["In the file now", "Found", "Change", "Why"]);
   const head = document.createElement("tr");
   for (const h of heads) { const th = document.createElement("th"); th.textContent = h; head.appendChild(th); }
   thead.appendChild(head);
@@ -142,7 +144,7 @@ function buildDiff(thead, tbody) {
   const rowFor = (c, foundLabel, change, why) => {
     const tr = document.createElement("tr"); tr.dataset.i = c.k;
     const add = (txt, cls, bg, cl) => { const td = document.createElement("td"); if (cls) td.className = cls; if (bg) { td.style.background = bg; if (cl) td.style.color = cl; } td.textContent = txt; tr.appendChild(td); };
-    add(c.it.row); add(c.it.id);
+    add(c.it.row); add(c.it.id); tr.appendChild(actionsTd(c.r));
     if (hasCust) add(c.it.cust || "");
     add(FILLNAME[c.it.fill] || c.it.fill, "chip", CHIP[c.it.fill], c.it.fill === "RED" ? "#fff" : "");
     add(foundLabel, "chip", CHIP[c.found] || "", c.found === "RED" ? "#fff" : "");
@@ -170,6 +172,97 @@ function applyViewUi() {
   $("diffBtns").hidden = !diff; $("allBtns").hidden = diff; $("toggles").hidden = diff;
 }
 
+// ---------- detail columns (actual status, attachments, site work orders of the month) ----------
+let showDet = false;
+const DET_HEADS = ["SC status (actual)", "Attachments", "Attachment details", "Site work orders (Salesforce, same month)"];
+function detStatusLines(r) {
+  const sc = r.det && r.det.sc; if (!sc) return [];
+  if (!sc.status && sc.err) return ["(" + sc.err + ")"];
+  const L = [sc.status || "(status not found)"];
+  if (sc.title) L.push(sc.title);
+  if (sc.desc) L.push("Description: " + sc.desc);
+  if (sc.resolution) L.push("Resolution: " + sc.resolution);
+  if (sc.sched) L.push("Scheduled: " + sc.sched);
+  if (sc.work) L.push("Work date: " + sc.work);
+  if (sc.checkIn) L.push("Check-in: " + sc.checkIn);
+  if (sc.checkOut) L.push("Check-out: " + sc.checkOut);
+  return L;
+}
+function detAttBlocks(r) {
+  const sc = r.det && r.det.sc; if (!sc) return [];
+  if (sc.err && !(sc.atts || []).length) return sc.attCount === 0 ? ["No attachments"] : ["(" + sc.err + ")"];
+  if (!(sc.atts || []).length) return ["No attachments"];
+  return sc.atts.map(a => {
+    const L = [{ b: a.name }];
+    L.push("Added: " + (a.at || "(date not found)") + (a.by ? " by " + a.by : ""));
+    if ((a.wos || []).length || a.hasId) L.push("WO # in file: " + ((a.wos || []).join(", ") || "-") + (a.hasId ? "  (this WO's number is in the text)" : ""));
+    if (a.read === "ok" && (a.stype || a.performed)) L.push([a.stype ? "Type: " + a.stype : "", a.performed ? "Performed: " + a.performed : ""].filter(Boolean).join("  |  "));
+    if (a.read === "ok") L.push("Service: " + (a.desc || "")); else if (a.read) L.push("(" + a.read + ")");
+    return L;
+  });
+}
+function detSiteBlocks(r) {
+  const st = r.det && r.det.site; if (!st) return [];
+  const head = (st.account ? st.account : "(site)") + (st.months && st.months.length ? "  |  " + st.months.join(" + ") : "  |  latest 10 (no WO date found)");
+  if (st.err) return [head, "(" + st.err + ")"];
+  if (!(st.rows || []).length) {
+    const o = [head, "No work orders found in that month (looked through " + st.seen + " rows, back to " + (st.oldest || "?") + ")" + (st.complete ? "" : "  - list may not be fully loaded")];
+    if ((st.near || []).length) { o.push("Latest on the list:"); for (const w of st.near) o.push([{ b: w.wo + "  " + w.date }, [w.partner, w.type].filter(Boolean).join(" - ") + (w.summary ? " | " + w.summary : "")]); }
+    return o;
+  }
+  const out = [head];
+  for (const w of st.rows) out.push([{ b: w.wo + "  " + w.date }, [w.partner, w.type].filter(Boolean).join(" - ") + (w.summary ? " | " + w.summary : "")]);
+  if (!st.complete) out.push("(list may not be fully loaded)");
+  return out;
+}
+function detPlain(r) {
+  const flat = x => Array.isArray(x) ? x.map(y => typeof y === "string" ? y : y.b || "").join(" ; ") : (typeof x === "string" ? x : x.b || "");
+  const sc = r.det && r.det.sc;
+  return [
+    detStatusLines(r).join(" | "),
+    sc && sc.attCount != null ? String(sc.attCount) : "",
+    detAttBlocks(r).map(flat).join("  ||  "),
+    detSiteBlocks(r).map(flat).join("  ||  ")
+  ];
+}
+function fillBlocks(td, blocks) {
+  td.className = "det";
+  const box = document.createElement("div"); box.className = "detbox";
+  for (const b of blocks) {
+    const d = document.createElement("div"); d.className = "blk";
+    for (const ln of (Array.isArray(b) ? b : [b])) {
+      const e = document.createElement("div");
+      if (typeof ln === "string") e.textContent = ln; else { e.textContent = ln.b; e.className = "hot"; }
+      d.appendChild(e);
+    }
+    box.appendChild(d);
+  }
+  td.appendChild(box);
+}
+
+// "Actions" column: re-process this WO (same queue as a re-check) / close the Salesforce case.
+const caseNoOf = r => r.caseNo || ((/(\d{6,})/.exec(r.sf || "") || [])[1]) || "";
+function actionsTd(r) {
+  const td = document.createElement("td"); td.className = "acts";
+  const act = r.act || {};
+  const mk = (label, title, fn, disabled) => { const b = document.createElement("button"); b.textContent = label; b.title = title; b.disabled = !!disabled; b.onclick = fn; td.appendChild(b); };
+  mk(r.rc ? "Queued..." : "Re-process", "Check this WO again (portal + Salesforce) through the queue", async () => {
+    const anyDone = meta.origin ? $("anydone").checked : meta.sfAnyDone !== false;
+    const res = await chrome.runtime.sendMessage({ type: "recheck", runId, ids: [r.id], sfAnyDone: anyDone });
+    if (res && res.error) alert(res.error); else flash((res && res.queued ? "Added to the queue: " : "Re-processing ") + r.id);
+  }, r.rc || !meta.finished || r.status !== "done");
+  const closeBtn = (label, action) => mk(act.busy ? act.busy : label, caseNoOf(r) ? "Open the case, click Closed, Select Closed Status, pick the status, Done" : "No case number found for this row", async () => {
+    const multi = /multiple cases/i.test(r.sf || "");
+    if (!ask(`${action === "cancel" ? "CANCEL" : "Close"} the Salesforce case ${caseNoOf(r)} for WO ${r.id}?` + (multi ? "\n\nThis WO has several cases. The first one listed will be opened." : ""))) return;
+    const res = await chrome.runtime.sendMessage({ type: "completeSf", runId, id: r.id, action, force: !!prefs.force });
+    if (res && res.error) alert(res.error);
+  }, !!act.busy || !caseNoOf(r) || r.status !== "done");
+  closeBtn("Complete Salesforce", "complete");
+  closeBtn("Cancel Salesforce", "cancel");
+  if (act.msg) { const m = document.createElement("div"); m.className = "actmsg " + (act.ok ? "ok" : "bad"); m.textContent = act.msg + (act.at ? " (" + new Date(act.at).toLocaleTimeString() + ")" : ""); td.appendChild(m); }
+  return td;
+}
+
 // One table row of the "All results" view. Snippets are only built for rows that show them (all rows, or rows opened by their own button).
 function buildRow(r, idx) {
   const showNote = !prefs.simple && prefs.details;
@@ -190,9 +283,17 @@ function buildRow(r, idx) {
     b.onclick = () => { openRows.has(idx) ? openRows.delete(idx) : openRows.add(idx); tr.replaceWith(buildRow(rows[idx], idx)); };
     idTd.appendChild(document.createElement("br")); idTd.appendChild(b);
   }
+  tr.appendChild(actionsTd(r));
   if (r.status === "queued") { cell("Queued", "res"); cell(""); cell(""); }
   else if (r.status === "checking") { cell("Checking", "res dots"); cell(""); cell(""); }
   else { cell(r.result, "res"); cell(r.portal || "", "", r.portalSnap); cell(r.sf || "", "", r.sfSnap); }
+  if (showDet) {
+    const done = r.status === "done", sc = done && r.det && r.det.sc;
+    const sT = document.createElement("td"); sT.className = "det"; sT.textContent = done ? detStatusLines(r).join("\n") : ""; sT.style.whiteSpace = "pre-line"; tr.appendChild(sT);
+    const cT = document.createElement("td"); cT.className = "chip"; cT.textContent = sc && sc.attCount != null ? String(sc.attCount) : ""; tr.appendChild(cT);
+    const aT = document.createElement("td"); if (done) fillBlocks(aT, detAttBlocks(r)); tr.appendChild(aT);
+    const wT = document.createElement("td"); if (done) fillBlocks(wT, detSiteBlocks(r)); tr.appendChild(wT);
+  }
   if (showNote) cell(r.note || "", "note");
   return tr;
 }
@@ -218,8 +319,9 @@ function render() {
     syncToolbarHeight(); restoreAnchor(anchor); return;
   }
   const showNote = !prefs.simple && prefs.details;
+  showDet = !!meta.details || rows.some(r => r.det);
   const thead = document.createElement("thead"), head = document.createElement("tr");
-  for (const h of ["WO", "Result", PORTAL[meta.source] || "Portal", "Salesforce"].concat(showNote ? ["Details"] : [])) {
+  for (const h of ["WO", "Actions", "Result", PORTAL[meta.source] || "Portal", "Salesforce"].concat(showDet ? DET_HEADS : [], showNote ? ["Details"] : [])) {
     const th = document.createElement("th"); th.textContent = h; head.appendChild(th);
   }
   thead.appendChild(head);
@@ -234,7 +336,7 @@ function scheduleRender() { clearTimeout(renderTimer); renderTimer = setTimeout(
 function tsv(all) {
   return rows.map(r => {
     const res = r.status === "done" ? r.result : "";
-    return all ? [r.id, res, r.portal || "", r.sf || ""].join("\t") : `${r.id}\t${res}`;
+    return all ? [r.id, res, r.portal || "", r.sf || ""].concat(showDet ? detPlain(r).map(x => String(x).replace(/\s+/g, " ")) : []).join("\t") : `${r.id}\t${res}`;
   }).join("\n");
 }
 function flash(m) { $("ok").textContent = m; setTimeout(() => { $("ok").textContent = ""; }, 2000); }
@@ -252,8 +354,8 @@ $("csv").onclick = () => {
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     return;
   }
-  const lines = [["WO", "Result", PORTAL[meta.source] || "Portal", "Salesforce", "Details"].map(q).join(",")];
-  for (const r of rows) lines.push([r.id, r.status === "done" ? r.result : "", r.portal || "", r.sf || "", r.note || ""].map(q).join(","));
+  const lines = [["WO", "Result", PORTAL[meta.source] || "Portal", "Salesforce"].concat(showDet ? DET_HEADS : [], ["Details"]).map(q).join(",")];
+  for (const r of rows) lines.push([r.id, r.status === "done" ? r.result : "", r.portal || "", r.sf || ""].concat(showDet ? detPlain(r) : [], [r.note || ""]).map(q).join(","));
   const blob = new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv" });
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
   a.download = `wo-results-${fileStamp(meta.startedAt)}.csv`; a.click();
@@ -261,6 +363,33 @@ $("csv").onclick = () => {
 };
 $("simple").onchange = () => { prefs.simple = $("simple").checked; applyPrefs(); savePrefs(); render(); };
 $("snips").onchange = () => { prefs.allSnips = $("snips").checked; savePrefs(); render(); };
+// Bulk buttons: act on the rows that are listed (the changes / manual rows in "Changes vs file", every row in "All results").
+const shownRows = () => {
+  let l = rows;
+  if (meta && meta.origin && view === "diff") { const d = diffData(); l = d.changes.concat(d.manual).map(c => c.r); }
+  return l.filter(r => r.status === "done");
+};
+$("rpAll").onclick = async () => {
+  if (!meta) return;
+  const ids = [...new Set(shownRows().filter(r => !r.rc).map(r => r.id))];
+  if (!ids.length) { flash("Nothing to re-process"); return; }
+  if (!ask(`Re-process the ${ids.length} listed WO(s)?`)) return;
+  const anyDone = meta.origin ? $("anydone").checked : meta.sfAnyDone !== false;
+  const res = await chrome.runtime.sendMessage({ type: "recheck", runId, ids, sfAnyDone: anyDone });
+  if (res && res.error) alert(res.error); else flash((res && res.queued ? "Added to the queue: " : "Re-processing ") + ids.length + " WO(s)");
+};
+const bulkClose = async action => {
+  if (!meta) return;
+  const ids = [...new Set(shownRows().filter(r => caseNoOf(r) && !(r.act && r.act.busy)).map(r => r.id))];
+  if (!ids.length) { flash("Nothing to complete"); return; }
+  if (!confirm(`${action === "cancel" ? "CANCEL" : "Close"} the Salesforce case of ALL ${ids.length} listed WO(s)?\n\nThis cannot be undone from here.`)) return;   // always asked, even with "Don't ask" ticked
+  const res = await chrome.runtime.sendMessage({ type: "completeSf", runId, ids, action, force: !!prefs.force });
+  if (res && res.error) alert(res.error); else flash("Queued " + ids.length + " case(s)");
+};
+$("csAll").onclick = () => bulkClose("complete");
+$("cnAll").onclick = () => bulkClose("cancel");
+$("force").onchange = () => { prefs.force = $("force").checked; savePrefs(); };
+$("noask").onchange = () => { prefs.noAsk = $("noask").checked; savePrefs(); };
 $("details").onchange = () => { prefs.details = $("details").checked; savePrefs(); render(); };
 
 
@@ -274,7 +403,7 @@ $("recheck").onclick = async () => {
   const d = diffData();
   const ids = [...new Set(d.changes.concat(d.manual).map(c => c.it.id))];
   if (!ids.length) return;
-  if (!confirm(`Re-check the ${ids.length} WO(s) listed on this page in ServiceChannel / Salesforce now?\nThe results of this run are updated in place.`)) return;
+  if (!ask(`Re-check the ${ids.length} WO(s) listed on this page in ServiceChannel / Salesforce now?\nThe results of this run are updated in place.`)) return;
   const res = await chrome.runtime.sendMessage({ type: "recheck", runId, ids, sfAnyDone: $("anydone").checked });
   if (res && res.error) alert(res.error); else flash("Re-checking " + ids.length + " WO(s)...");
 };

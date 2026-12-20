@@ -199,7 +199,51 @@
     }
     return false;
   }
+  // ---------- tracking numbers of the selected emails (read from the list, no need to open them) ----------
+  const picked = new Map();   // convId -> tracking number ("" if none found); rows that scroll out of view keep their entry
+  const isSel = row => row.getAttribute("aria-selected") === "true" || !!row.querySelector('input[type="checkbox"]:checked, [role="checkbox"][aria-checked="true"]');
+  function trackingOf(row) {
+    const parts = [row.getAttribute("aria-label") || "", row.innerText || ""];
+    for (const e of row.querySelectorAll("[title],[aria-label]")) parts.push(e.getAttribute("title") || "", e.getAttribute("aria-label") || "");
+    const t = parts.join(" \n ");
+    const m = /tracking\s*(?:number|no\.?|#)?\s*[:#-]?\s*(\d{6,})/i.exec(t) || /\bTN[\s_-]?(\d{6,})/i.exec(t);
+    return m ? m[1] : "";
+  }
+  const pickedIds = () => [...new Set([...picked.values()].filter(Boolean))];
+  function updatePicked() {
+    for (const row of document.querySelectorAll(ROW_SEL)) {
+      const id = row.getAttribute("data-convid");
+      if (isSel(row)) picked.set(id, trackingOf(row)); else picked.delete(id);
+    }
+    let pill = document.getElementById("woc-pill");
+    if (!picked.size) { if (pill) pill.style.display = "none"; return; }
+    if (!pill) {
+      pill = document.createElement("div"); pill.id = "woc-pill";
+      pill.style.cssText = "position:fixed;right:18px;bottom:18px;z-index:2147483000;display:flex;gap:6px;align-items:center;padding:6px 10px;background:#0f548c;color:#fff;border-radius:18px;font:12px system-ui,sans-serif;box-shadow:0 2px 10px rgba(0,0,0,.45)";
+      const lab = document.createElement("span"); lab.className = "lab";
+      const mk = (cls, txt, title, fn) => { const b = document.createElement("button"); b.type = "button"; b.className = cls; b.textContent = txt; b.title = title; b.style.cssText = "cursor:pointer;border:0;border-radius:10px;padding:3px 9px;font:inherit;background:#fff;color:#0f548c"; b.onclick = fn; return b; };
+      pill.append(lab,
+        mk("cp", "Copy IDs", "Copy the tracking numbers of the selected emails, one per line", async () => {
+          const ids = pickedIds(); if (!ids.length) return toast("No tracking number found", true);
+          try { await navigator.clipboard.writeText(ids.join("\n")); }
+          catch (e) { const ta = document.createElement("textarea"); ta.value = ids.join("\n"); document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove(); }
+          toast("Copied " + ids.length + " tracking number(s)");
+        }),
+        mk("wc", "To WO Checker", "Put them in the WO Checker popup (replaces the IDs there)", async () => {
+          const ids = pickedIds(); if (!ids.length) return toast("No tracking number found", true);
+          await chrome.storage.local.set({ lastIds: ids.join("\n") });
+          toast(ids.length + " ID(s) ready: open the WO Checker popup");
+        }),
+        mk("x", "x", "Forget the picked emails", () => { picked.clear(); updatePicked(); }));
+      document.documentElement.appendChild(pill);
+    }
+    const ids = pickedIds(), none = [...picked.values()].filter(v => !v).length;
+    pill.style.display = "flex";
+    const txt = ids.length + " tracking ID" + (ids.length === 1 ? "" : "s") + (none ? " (" + none + " email" + (none === 1 ? "" : "s") + " without one)" : "");
+    const lab = pill.querySelector(".lab"); if (lab.textContent !== txt) lab.textContent = txt;
+  }
   function refreshButtons() {
+    updatePicked();
     const inbox = isInbox();
     for (const row of document.querySelectorAll(ROW_SEL)) {
       let bar = row.querySelector(":scope > .woc-bar");
@@ -251,11 +295,13 @@
   let raf = 0;
   const schedule = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; refreshButtons(); }); };
   // ignore changes we make ourselves inside our own buttons/panel/toast, otherwise this would loop forever
-  const OURS = ".woc-bar,#woc-toast,#woc-panel";
+  const OURS = ".woc-bar,#woc-toast,#woc-panel,#woc-pill";
   const onMut = muts => { if (muts.every(m => m.target.nodeType === 1 && m.target.closest && m.target.closest(OURS))) return; schedule(); };
   new MutationObserver(onMut).observe(document.documentElement, { childList: true, subtree: true });
   // Outlook recycles/fills rows by changing attributes (new mail arriving often does this), which childList alone never sees
   new MutationObserver(onMut).observe(document.documentElement, { attributes: true, attributeFilter: ["data-convid"], subtree: true });
+  new MutationObserver(onMut).observe(document.documentElement, { attributes: true, attributeFilter: ["aria-selected", "aria-checked"], subtree: true });
+  for (const ev of ["click", "keyup"]) addEventListener(ev, () => setTimeout(schedule, 60), true);   // checkbox ticks change a property, not an attribute
   setInterval(() => { if (!document.hidden) refreshButtons(); }, 1500);   // safety net: also follows folder changes
 
   // ---------- AI suggestion panel ----------

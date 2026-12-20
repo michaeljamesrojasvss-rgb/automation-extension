@@ -1,13 +1,19 @@
-importScripts("settings.js", "runs.js", "bridge/broker.js");
+importScripts("settings.js", "runs.js", "bridge/broker.js", "details.js", "stamp/stamp-config.js", "stamp/stamp-background.js");
 
 // ===================== CONFIG =====================
 const SF_SEARCH_PREFIX = "https://case-snow.lightning.force.com/one/one.app#";
 
 // Status lists now come from the Settings page (presets). CFG is filled in at the start of each run.
-let CFG = { sc: [], dt: [], sf: [], confirmFalse: true, sfAlways: true, sfAnyDone: true };
+let CFG = { sc: [], dt: [], sf: [], confirmFalse: true, sfAlways: true, sfAnyDone: true, details: true };
 
 // Dollar Tree (OfficeTrax) vendor portal
 const DT_HOME = "https://vendor.dollartree.officetrax.com/";
+
+// "Complete Salesforce" button: if the Status box of the "Edit Dependencies" dialog is empty, pick this value. Set to "" to never pick one (the button then reports an error instead).
+const SF_CLOSE_STATUS = "Location Confirmed Service Complete";
+
+// "Cancel Salesforce" picks this value in the Status list of the Edit Dependencies dialog.
+const SF_CANCEL_STATUS = "Cancelled";
 
 const MAX_ATTEMPTS = 4;      // most page checks per WO before giving up as UNSURE
 const PAGE_GAP = 150;        // min ms between page loads started by this extension
@@ -199,7 +205,7 @@ async function scProbe(id, targets) {
   let lastLen = -1, stableSince = Date.now(), scope = null, scopeLen = -2, polls = 0, seen = false;
   while (Date.now() - start < T) {
     await sleep(POLL);
-    if (document.readyState !== "complete") { stableSince = Date.now(); continue; }
+    if (document.readyState === "loading") { stableSince = Date.now(); continue; }
     const raw = (document.body ? document.body.innerText : "") || "";
     if (!idRe.test(raw)) continue;
     seen = true;
@@ -364,7 +370,7 @@ async function sfProbe(id, doneList, settleMs, anyDone) {
   let lastSig = "", stableSince = Date.now(), cases = null, casesLen = -2, polls = 0, deepBusy = false, sample = "";
   while (Date.now() - start < T) {
     await sleep(POLL);
-    if (document.readyState !== "complete") { stableSince = Date.now(); continue; }
+    if (document.readyState === "loading") { stableSince = Date.now(); continue; }
     const text = (document.body ? document.body.innerText : "") || "";
     if (!idRe.test(text)) { sample = snip(text); stableSince = Date.now(); continue; }
     const term = /We searched for\s*["\u201c\u201d']?([^"\u201c\u201d\n]+)/i.exec(text);
@@ -396,18 +402,19 @@ async function sfProbe(id, doneList, settleMs, anyDone) {
       }
     }
     const marker = /Don.t see your result/i.test(text) || sidebarCases(text) !== null;
-    const sig = text.length + "|" + status + "|" + busy;
+    const sig = (status ? "" : text.length) + "|" + status;   // once the cases are read, unrelated page changes do not restart the wait
     if (sig !== lastSig) { lastSig = sig; stableSince = Date.now(); }
     const quiet = Date.now() - stableSince;
     const casesPending = !status && ((sidebarCases(text) || 0) > 0 || !!(exp && exp.n > 0));
     const lateOk = Date.now() - start >= NOMARK;
-    if (busy || quiet < SETTLE || !(marker || lateOk) || (casesPending && !lateOk)) continue;
+    if ((busy && quiet < Math.max(3000, SETTLE * 2)) || quiet < SETTLE || !(marker || lateOk) || (casesPending && !lateOk)) continue;
 
     // page is loaded and quiet: decide
     const single = cases && cases.rows.length === 1 ? cases.rows[0] : null;
-    const caseUrl = single ? caseUrlOf(single.num) : "";
-    if (curDone) return { state: "done", status, ev: cases.ev, caseNo: num, caseUrl, single: !!single, resultsStatus: single ? single.status : "", snap: snapCases(cases) || snapResults(text) };
-    if (status) return { state: "notdone", status, ev: cases.ev, uncertain, caseNo: num, caseUrl, snap: snapCases(cases) || snapResults(text) };
+    const firstRow = single || (cases && cases.rows[0]) || null;
+    const caseUrl = firstRow ? caseUrlOf(firstRow.num) : "";
+    if (curDone) return { state: "done", status, ev: cases.ev, caseNo: num, firstNo: firstRow ? firstRow.num : "", caseUrl, single: !!single, resultsStatus: single ? single.status : "", snap: snapCases(cases) || snapResults(text) };
+    if (status) return { state: "notdone", status, ev: cases.ev, uncertain, single: !!single, caseNo: num, firstNo: firstRow ? firstRow.num : "", caseUrl, snap: snapCases(cases) || snapResults(text) };
     const at = Math.max(0, text.search(idRe) - 60);
     if ((exp && exp.n === 0 && !exp.more) || sidebarCases(text) === 0)
       return { state: "nocase", ev: snip(text.slice(at, at + 400), 400), snap: snapResults(text) };
@@ -417,7 +424,7 @@ async function sfProbe(id, doneList, settleMs, anyDone) {
 }
 
 // Salesforce case record page: confirm the case really shows this WO and read its own Status.
-async function caseProbe(id, num) {
+async function caseProbe(id, num, locOnly) {
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const cls = /^\d+$/.test(id) ? "\\d" : "A-Za-z0-9";
@@ -471,23 +478,43 @@ async function caseProbe(id, num) {
       return cands[0] ? window.__woSnap([cands[0]]) : "";
     } catch (e) { return ""; }
   };
-  const T = 45000, SETTLE = 900;
+  function deepAll(root, sel, out) {
+    out = out || []; let all = [];
+    try { root.querySelectorAll(sel).forEach(e => out.push(e)); all = root.querySelectorAll("*"); } catch (e) {}
+    for (const e of all) if (e.shadowRoot) deepAll(e.shadowRoot, sel, out);
+    return out;
+  }
+  const readLoc = () => {   // the "Location Status" formula field (an image: its alt text is the status)
+    try {
+      const labs = deepAll(document, ".test-id__field-label").filter(e => /^location status$/i.test((e.textContent || "").trim()));
+      for (const l of labs) {
+        let a = l;
+        for (let d = 0; a && d < 8; d++, a = parentOf(a)) {
+          const img = deepAll(a, "img[alt]")[0], st = deepAll(a, ".slds-form-element__static")[0];
+          if (img || st) { const v = img ? (img.getAttribute("alt") || "").trim() : (st.innerText || "").replace(/\s+/g, " ").trim(); if (v) return v; break; }
+        }
+      }
+    } catch (e) {}
+    return "";
+  };
+  const getLoc = async () => { let v = readLoc(); for (let k = 0; k < 12 && !v; k++) { await sleep(250); v = readLoc(); } return v; };
+  const T = 45000, SETTLE = 600;
   const start = Date.now();
   let last = "", qSince = Date.now();
   while (Date.now() - start < T) {
     await sleep(200);
-    if (document.readyState !== "complete") { qSince = Date.now(); continue; }
+    if (document.readyState === "loading") { qSince = Date.now(); continue; }
     const tx = (document.body ? document.body.innerText : "") || "";
     if (!numRe.test(tx)) { qSince = Date.now(); continue; }
     const busy = spinner(), cs = firstStatusValue(tx), hasWO = idRe.test(tx);
-    const sig = tx.length + "|" + cs + "|" + hasWO + "|" + busy;
+    const sig = (cs ? "" : tx.length) + "|" + cs + "|" + hasWO;
     if (sig !== last) { last = sig; qSince = Date.now(); }
-    if (busy || Date.now() - qSince < SETTLE || !cs) continue;
-    if (hasWO) {
+    if ((busy && Date.now() - qSince < 3000) || Date.now() - qSince < SETTLE || !cs) continue;
+    if (hasWO || locOnly) {
       const at = Math.max(0, tx.search(idRe) - 120);
-      return { caseStatus: cs, hasWO: true, ev: snip(tx.slice(at, at + 300), 300), snap: snapStatus(cs) };
+      return { caseStatus: cs, hasWO: true, ev: snip(tx.slice(at, at + 300), 300), snap: snapStatus(cs), loc: await getLoc() };
     }
-    if (Date.now() - start >= T * 0.6) return { caseStatus: cs, hasWO: false, ev: snip(tx, 300), snap: snapStatus(cs) };
+    if (Date.now() - start >= T * 0.6) return { caseStatus: cs, hasWO: false, ev: snip(tx, 300), snap: snapStatus(cs), loc: await getLoc() };
   }
   return { err: "timeout opening the case page" };
 }
@@ -610,6 +637,20 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
   if (workerTabs.has(tabId) && (info.status === "loading" || info.status === "complete")) injectSpoof(tabId);
 });
 
+// Resolves when the tab finishes loading, or 3s after it has committed to the target site (Salesforce can take very long to say "complete").
+function waitLoad(tabId, host, cap = 40000, grace = 3000) {
+  return new Promise(resolve => {
+    let g = null;
+    const t = setTimeout(done, cap);
+    function onUpd(id, info) {
+      if (id !== tabId) return;
+      if (info.status === "complete") return done();
+      if (info.url && info.url.includes(host) && !g) g = setTimeout(done, grace);
+    }
+    function done() { clearTimeout(t); clearTimeout(g); chrome.tabs.onUpdated.removeListener(onUpd); resolve(); }
+    chrome.tabs.onUpdated.addListener(onUpd);
+  });
+}
 function waitComplete(tabId, timeout = 30000) {
   return new Promise(resolve => {
     const t = setTimeout(done, timeout);
@@ -643,15 +684,15 @@ async function runOn(tabId, func, args) {
 
 async function probe(tabId, url, func, args) {
   await throttle();
-  const loaded = waitComplete(tabId);
+  const host = new URL(url).host;
+  const loaded = waitLoad(tabId, host);
   await chrome.tabs.update(tabId, { url });
   await loaded;
-  const host = new URL(url).host;
-  for (let i = 0; i < 20; i++) {            // up to ~10s for the tab to really be on the target page
+  for (let i = 0; i < 40; i++) {            // up to ~10s for the tab to really be on the target page
     const t = await chrome.tabs.get(tabId);
     const cur = t.url || t.pendingUrl || "";
-    if (cur.includes(host) && t.status === "complete") break;
-    await sleep(500);
+    if (cur.includes(host)) break;
+    await sleep(250);
   }
   return runOn(tabId, func, args);
 }
@@ -692,33 +733,50 @@ async function sfStage(tabId, id, settleMs) {
   const sf = await probe(tabId, sfUrl(id), sfProbe, [id, CFG.sf, settleMs, !!CFG.sfAnyDone]);
   if (!sf) return { vote: "UNSURE", note: "SF: no answer from the page", sf: "(no answer)", sfSnap: "" };
   const snap0 = sf.snap || "";
+  const link = { caseUrl: sf.caseUrl || "", caseNo: sf.firstNo || sf.caseNo || "" };   // used by the site work order step
   if (sf.state === "unsure") return { vote: "UNSURE", note: `SF: ${sf.why} | ${sf.ev || ""}`, sf: "(unsure)", sfSnap: snap0 };
   if (sf.state === "nocase") return { vote: "FALSEEEEEE", note: "SF: no case in search results", sf: "No case found", sfSnap: snap0 };
-  if (sf.state === "notdone") return { vote: sf.uncertain ? "UNSURE" : "FALSEEEEEE", note: `SF: ${sf.status}`, sf: sf.status, sfSnap: snap0 };
+  if (sf.state === "notdone") {
+    let loc = "";   // single case: open it just to read the Location Status
+    if (sf.single && sf.caseUrl) { try { const cp0 = await probe(tabId, sf.caseUrl, caseProbe, [id, sf.caseNo, true]); if (cp0 && cp0.loc) loc = ` | Location: ${cp0.loc}`; } catch (e) {} }
+    return { vote: sf.uncertain ? "UNSURE" : "FALSEEEEEE", note: `SF: ${sf.status}${loc}`, sf: sf.status + loc, sfSnap: snap0, ...link };
+  }
 
   // sf.state === "done": if exactly one case, open it and confirm with the WO number (like the coworker's scanner)
   if (sf.single && sf.caseUrl) {
     const cp = await probe(tabId, sf.caseUrl, caseProbe, [id, sf.caseNo]);
-    if (!cp || cp.err) return { vote: "UNSURE", note: `SF case ${sf.caseNo}: ${cp ? cp.err : "no answer"}`, sf: sf.status, sfSnap: snap0 };
-    const shown = `${cp.caseStatus} [case ${sf.caseNo}]`;
+    const onCase = { ...link, onCasePage: true };
+    if (!cp || cp.err) return { vote: "UNSURE", note: `SF case ${sf.caseNo}: ${cp ? cp.err : "no answer"}`, sf: sf.status, sfSnap: snap0, ...onCase };
+    const shown = `${cp.caseStatus} [case ${sf.caseNo}]` + (cp.loc ? ` | Location: ${cp.loc}` : "");
     const sfSnap = cp.snap || snap0;
-    if (!cp.hasWO) return { vote: "UNSURE", note: `case ${sf.caseNo} page does not show WO ${id} (it says ${cp.caseStatus})`, sf: shown, sfSnap };
+    if (!cp.hasWO) return { vote: "UNSURE", note: `case ${sf.caseNo} page does not show WO ${id} (it says ${cp.caseStatus})`, sf: shown, sfSnap, ...onCase };
     if (cp.caseStatus.trim().toLowerCase() !== sf.resultsStatus.trim().toLowerCase())
-      return { vote: "UNSURE", note: `results said "${sf.resultsStatus}" but case page says "${cp.caseStatus}"`, sf: shown, sfSnap };
+      return { vote: "UNSURE", note: `results said "${sf.resultsStatus}" but case page says "${cp.caseStatus}"`, sf: shown, sfSnap, ...onCase };
     const ok = CFG.sf.some(d => d.toLowerCase() === cp.caseStatus.trim().toLowerCase());
-    return ok ? { vote: "TRUE", note: `SF: ${shown} verified on case page`, sf: shown, sfSnap }
-              : { vote: "FALSEEEEEE", note: `SF case page says: ${cp.caseStatus}`, sf: shown, sfSnap };
+    return ok ? { vote: "TRUE", note: `SF: ${shown} verified on case page`, sf: shown, sfSnap, ...onCase }
+              : { vote: "FALSEEEEEE", note: `SF case page says: ${cp.caseStatus}`, sf: shown, sfSnap, ...onCase };
   }
-  return { vote: "TRUE", note: `SF: ${sf.status}`, sf: sf.status, sfSnap: snap0 };
+  return { vote: "TRUE", note: `SF: ${sf.status}`, sf: sf.status, sfSnap: snap0, ...link };
 }
 
-async function checkOnce(tabId, id, settleMs, source) {
+// Detail columns (only when "collect details" is on). Results are cached in ctx so a re-check of the same WO does not repeat them.
+async function scDetailMaybe(tabId, id, source, sc, ctx) {
+  if (!CFG.details || source === "DT" || ctx.sc || !(sc.state === "hit" || sc.state === "none")) return;
+  try { ctx.sc = await scDetailStage(tabId, id); } catch (e) { ctx.sc = { err: "ServiceChannel details failed: " + (e.message || e) }; }
+}
+async function siteMaybe(tabId, ctx, sfr) {
+  if (!CFG.details || ctx.site || !sfr || !sfr.caseUrl) return;
+  try { ctx.site = await siteStage(tabId, sfr.caseUrl, sfr.caseNo, !!sfr.onCasePage, monthsOfSc(ctx.sc)); } catch (e) { ctx.site = { err: "Salesforce site work orders failed: " + (e.message || e) }; }
+}
+
+async function checkOnce(tabId, id, settleMs, source, ctx) {
   const label = source === "DT" ? "DT" : "SC";
   const sc = source === "DT" ? await dtStage(tabId, id)
                              : await probe(tabId, scUrl(id), scProbe, [id, CFG.sc]);
   if (!sc) return { vote: "UNSURE", note: label + ": no answer from the page", portal: "(no answer)", sf: "" };
   if (sc.state === "unsure") return { vote: "UNSURE", note: label + ": " + sc.why, portal: "(unsure)", sf: "" };
   const portalSnap = sc.snap || "";
+  await scDetailMaybe(tabId, id, source, sc, ctx);
 
   if (sc.state === "none") {
     const base0 = { vote: "FALSE", portal: "No target status", portalSnap };
@@ -726,24 +784,28 @@ async function checkOnce(tabId, id, settleMs, source) {
     if (!CFG.sfAlways) return { ...base0, note: noteBase, sf: "Not checked" };
     // still look at Salesforce so the Salesforce column and snippet are filled in (the vote stays FALSE)
     const sfr = await sfStage(tabId, id, settleMs);
-    return { ...base0, note: `${noteBase} | ${sfr.note}`, sf: sfr.sf, sfSnap: sfr.sfSnap };
+    await siteMaybe(tabId, ctx, sfr);
+    return { ...base0, note: `${noteBase} | ${sfr.note}`, sf: sfr.sf, sfSnap: sfr.sfSnap, caseUrl: sfr.caseUrl || "", caseNo: sfr.caseNo || "" };
   }
 
   const scNote = label + ": " + sc.status;
   const sfr = await sfStage(tabId, id, settleMs);
-  return { portal: sc.status, portalSnap, vote: sfr.vote, note: `${scNote} | ${sfr.note}`, sf: sfr.sf, sfSnap: sfr.sfSnap };
+  await siteMaybe(tabId, ctx, sfr);
+  return { portal: sc.status, portalSnap, vote: sfr.vote, note: `${scNote} | ${sfr.note}`, sf: sfr.sf, sfSnap: sfr.sfSnap, caseUrl: sfr.caseUrl || "", caseNo: sfr.caseNo || "" };
 }
 
 // TRUE is accepted on one (verified) check. FALSE / FALSEEEEEE need two identical checks in a row (unless turned off).
 async function processId(tabId, id, settleMs, source) {
   let prev = null, last = null;
+  const ctx = {};
   const pack = (result, note) => ({
-    result, note,
+    result, note, det: (ctx.sc || ctx.site) ? { sc: ctx.sc || null, site: ctx.site || null } : null,
     portal: last.portal || "", sf: last.sf || "",
-    portalSnap: last.portalSnap || "", sfSnap: last.sfSnap || ""
+    portalSnap: last.portalSnap || "", sfSnap: last.sfSnap || "",
+    caseUrl: last.caseUrl || "", caseNo: last.caseNo || ""
   });
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-    try { last = await checkOnce(tabId, id, settleMs, source); }
+    try { last = await checkOnce(tabId, id, settleMs, source, ctx); }
     catch (e) { last = { vote: "UNSURE", note: "error: " + (e.message || e), portal: "(error)", sf: "" }; }
     if (last.vote === "TRUE") return pack("TRUE", last.note);
     if (last.vote === "FALSE" || last.vote === "FALSEEEEEE") {
@@ -763,16 +825,18 @@ async function processId(tabId, id, settleMs, source) {
 // Every run is saved under its own id/timestamp (see runs.js); the results page updates live from storage.
 // =====================================================================
 let running = false;
+let activeRC = null;   // the re-check in progress (rows can be added to its queue)
+let rcRun = null;      // run id of the re-check being started / in progress
 
-async function run(ids, nTabs, useWindows, settleMs, source, origin) {
+async function run(ids, nTabs, useWindows, settleMs, source, origin, action, force) {
   running = true;
   const runId = "r" + Date.now();
   const rows = ids.map(id => ({ id, status: "queued" }));
   const meta = {
     id: runId, startedAt: Date.now(), source, ids, finished: false,
     lists: { firstName: CFG.firstName, first: CFG.firstRaw, sfName: CFG.sfName, sf: CFG.sfRaw },
-    confirmFalse: CFG.confirmFalse, origin: origin || null,
-    sfAnyDone: CFG.sfAnyDone,
+    confirmFalse: CFG.confirmFalse, origin: origin || null, action: action || null, force: !!force,
+    sfAnyDone: CFG.sfAnyDone, details: !!CFG.details,
     opts: { tabs: nTabs, useWindows, settleMs, sfAlways: CFG.sfAlways }
   };
   try {
@@ -806,11 +870,13 @@ async function run(ids, nTabs, useWindows, settleMs, source, origin) {
           rows[i] = { id: ids[i], status: "checking" };
           await putRow(i);
           let r;
-          try { r = await processId(tabId, ids[i], settleMs, source); }
+          try { r = action ? await actionOnce(tabId, ids[i], settleMs, action, force) : await processId(tabId, ids[i], settleMs, source); }
           catch (e) { r = { result: "ERROR: " + (e.message || e), note: "" }; }
           rows[i] = {
+            act: r.act || null,
             id: ids[i], status: "done", result: r.result, portal: r.portal || "", sf: r.sf || "",
-            note: r.note || "", portalSnap: r.portalSnap || "", sfSnap: r.sfSnap || ""
+            note: r.note || "", portalSnap: r.portalSnap || "", sfSnap: r.sfSnap || "", det: r.det || null,
+            caseUrl: r.caseUrl || "", caseNo: r.caseNo || ""
           };
           done++;
           chrome.action.setBadgeText({ text: `${done}/${ids.length}` });
@@ -861,7 +927,8 @@ async function recheck(runId, wantIds, o) {
     await chrome.storage.local.set(mark);   // old results stay visible, flagged as "re-checking"
     chrome.action.setBadgeText({ text: `0/${idxs.length}` });
 
-    let next = 0, done = 0, wi = 0;
+    let wi = 0;
+    const st = activeRC = { runId, ids: meta.ids, idxs, o, next: 0, done: 0, workers: 0, starting: 0, ps: [], prog, spawn: null };
     const worker = async () => {
       let tabId, winId = null;
       if (o.useWindows) {
@@ -872,27 +939,36 @@ async function recheck(runId, wantIds, o) {
         tabId = tab.id;
       }
       workerTabs.add(tabId);
+      let first = true;
       try {
-        while (next < idxs.length) {
-          const i = idxs[next++];
+        while (st.next < idxs.length) {
+          const i = idxs[st.next++];
+          if (first) { first = false; st.starting--; }
           let r;
           try { r = await processId(tabId, meta.ids[i], o.settleMs, meta.source); }
           catch (e) { r = { result: "ERROR: " + (e.message || e), note: "" }; }
           await chrome.storage.local.set({ [`row:${runId}:${i}`]: {
             id: meta.ids[i], status: "done", result: r.result, portal: r.portal || "", sf: r.sf || "",
-            note: r.note || "", portalSnap: r.portalSnap || "", sfSnap: r.sfSnap || ""
+            note: r.note || "", portalSnap: r.portalSnap || "", sfSnap: r.sfSnap || "", det: r.det || null,
+            caseUrl: r.caseUrl || "", caseNo: r.caseNo || ""
           } });
-          done++;
-          chrome.action.setBadgeText({ text: `${done}/${idxs.length}` });
-          prog(done);
+          st.done++;
+          chrome.action.setBadgeText({ text: `${st.done}/${idxs.length}` });
+          prog(st.done);
         }
       } finally {
+        if (first) st.starting--;
         workerTabs.delete(tabId);
         if (winId !== null) chrome.windows.remove(winId).catch(() => {});
         else chrome.tabs.remove(tabId).catch(() => {});
       }
     };
-    await Promise.all(Array.from({ length: Math.min(o.tabs, idxs.length) }, worker));
+    st.spawn = () => { st.workers++; st.starting++; st.ps.push(worker().catch(() => {}).finally(() => { st.workers--; })); };
+    for (let k = 0; k < Math.min(o.tabs, idxs.length); k++) st.spawn();
+    while (st.workers > 0 || st.next < idxs.length) {      // rows added while running are picked up here
+      await Promise.all(st.ps.splice(0));
+      if (st.workers === 0 && st.next < idxs.length) st.spawn();
+    }
     await chain;
 
     // refresh the summary shown in the run list
@@ -905,16 +981,277 @@ async function recheck(runId, wantIds, o) {
     if (e) { e.summary = summary; await chrome.storage.local.set({ runIndex: idx2 }); }
   } catch (e) {
   } finally {
+    activeRC = null; rcRun = null;
     try { await chain; const cur = (await chrome.storage.local.get(mk))[mk]; if (cur) { cur.rechecking = null; cur.lastRecheckAt = Date.now(); await chrome.storage.local.set({ [mk]: cur }); } } catch (e) {}
     chrome.action.setBadgeText({ text: "" });
     running = false;
   }
 }
 
+// Add rows to the re-check that is already running (they wait in the same queue).
+async function addToRecheck(runId, wantIds) {
+  const st = activeRC;
+  if (!st || st.runId !== runId) return;
+  const pending = new Set(st.idxs.slice(st.next));
+  const add = [...new Set(wantIds)].map(w => st.ids.indexOf(w)).filter(i => i >= 0 && !pending.has(i));
+  if (!add.length) return;
+  const keys = add.map(i => `row:${runId}:${i}`);
+  const old = await chrome.storage.local.get(keys);
+  const mark = {};
+  for (const i of add) mark[`row:${runId}:${i}`] = Object.assign({ status: "queued" }, old[`row:${runId}:${i}`], { rc: true });
+  await chrome.storage.local.set(mark);
+  if (activeRC !== st) { await chrome.storage.local.set(old); return; }   // the re-check finished meanwhile
+  st.idxs.push(...add);
+  st.prog(st.done);
+  while (st.workers < st.o.tabs && st.idxs.length - st.next > st.starting) st.spawn();
+}
+
+// ---------- "Complete Salesforce": open the case, click Closed, "Select Closed Status", then "Done" ----------
+// Runs INSIDE the case page (must stay self-contained).
+async function sfCloseProbe(num, wantStatus, force) {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const txt = el => (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+  const vis = el => !!(el && (el.offsetWidth || el.offsetHeight || (el.getClientRects && el.getClientRects().length)));
+  function deepAll(root, sel, out) {
+    out = out || []; let all = [];
+    try { root.querySelectorAll(sel).forEach(e => out.push(e)); all = root.querySelectorAll("*"); } catch (e) {}
+    for (const e of all) if (e.shadowRoot) deepAll(e.shadowRoot, sel, out);
+    return out;
+  }
+  const click = el => {
+    try { el.scrollIntoView({ block: "center" }); } catch (e) {}
+    for (const t of ["mousedown", "mouseup"]) el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, composed: true, view: window }));
+    el.click();
+  };
+  const waitFor = async (fn, ms) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { let v = null; try { v = fn(); } catch (e) {} if (v) return v; await sleep(250); } return null; };
+  const findBtn = re => deepAll(document, "button, lightning-button, a.slds-button").find(b => vis(b) && !b.disabled && re.test(txt(b)));
+  const findModal = () => deepAll(document, "section[role=dialog], div[role=dialog], .slds-modal").find(m => vis(m) && /edit dependencies/i.test(txt(m)));
+
+  // 0) right page?
+  const onPage = await waitFor(() => document.readyState !== "loading" && (!num || (document.body.innerText || "").includes(num)) && deepAll(document, ".slds-path__title, a[role=tab]").some(vis), 45000);
+  if (!onPage) return { ok: false, err: "case page did not load (case " + num + ")" };
+  await sleep(800);
+
+  // 1) click the "Closed" step of the path, then "Select Closed Status"
+  const stageEl = () => {
+    const t = deepAll(document, ".slds-path__title").find(e => vis(e) && /^closed$/i.test(txt(e)));
+    if (t) return t.closest("a, [role=tab]") || t;
+    const c = deepAll(document, "a[role=tab], .slds-path__link").find(e => vis(e) && /(^|\s)closed$/i.test(txt(e)));
+    if (c) return c;
+    // an already closed case names its last step after its status ("Location Confirmed Service Complete"...): use the last step
+    const items = deepAll(document, ".slds-path__item").filter(vis);
+    const li = items[items.length - 1];
+    return li ? (li.querySelector("a, [role=tab]") || li) : null;
+  };
+  const BTN = /^(select|change) closed status$/i;   // "Change Closed Status" when the case is already closed
+  let btn = findBtn(BTN);
+  for (let tries = 0; tries < 2 && !btn; tries++) {
+    const st = await waitFor(stageEl, 20000);
+    if (!st) return { ok: false, err: 'could not find the "Closed" step in the path' };
+    click(st);
+    btn = await waitFor(() => findBtn(BTN), 10000);
+  }
+  if (!btn) return { ok: false, err: 'the "Select / Change Closed Status" button did not appear' };
+  if (/^change/i.test(txt(btn)) && !force) {   // the case is already closed: leave its status as it is
+    const cur = ((document.body.innerText || "").match(/Status:\s*([^\n]+)/) || [])[1] || "closed";
+    return { ok: true, skipped: true, msg: "already " + cur.trim() + ", left unchanged" };
+  }
+  click(btn);
+
+  // 2) "Edit Dependencies" dialog
+  const modal = await waitFor(findModal, 20000);
+  if (!modal) return { ok: false, err: 'the "Edit Dependencies" dialog did not open' };
+  await sleep(600);
+  if (!wantStatus) return { ok: false, err: "no Status value to pick (set SF_CLOSE_STATUS in background.js)" };
+  const norm = t => String(t || "").replace(/\s+/g, " ").trim().toLowerCase();
+  const want = norm(wantStatus);
+  const labelOf = el => { const c = el.closest(".slds-form-element, lightning-select, lightning-combobox, lightning-picklist"); return c ? txt(c) : ""; };
+  const controls = deepAll(modal, "select, [role=combobox]");
+  const ctl = controls.find(e => /^\W*status\b/i.test(labelOf(e)) && !/call attempts/i.test(labelOf(e))) || controls[0];
+  if (!ctl) return { ok: false, err: "no Status box found in the dialog" };
+  if (ctl.tagName === "SELECT") {
+    const cur = ctl.options[ctl.selectedIndex];
+    if (!cur || norm(cur.textContent) !== want) {
+      const opt = [...ctl.options].find(o => norm(o.textContent) === want);
+      if (!opt) return { ok: false, err: 'the Status list has no "' + wantStatus + '" option' };
+      ctl.value = opt.value;
+      ctl.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+      ctl.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+      await sleep(600);
+    }
+  } else if (norm(ctl.value || ctl.getAttribute("data-value") || txt(ctl)) !== want) {   // Lightning combobox: open it and click the option
+    click(ctl);
+    const optList = () => deepAll(document, "[role=option], lightning-base-combobox-item").filter(vis);
+    const opt = await waitFor(() => {
+      const l = optList();
+      return l.find(o => norm(txt(o)) === want || norm(o.getAttribute("data-value")) === want) || (l.filter(o => norm(txt(o)).includes(want)).length === 1 ? l.find(o => norm(txt(o)).includes(want)) : null);
+    }, 6000);
+    if (!opt) return { ok: false, err: 'the Status list has no "' + wantStatus + '" option' };
+    click(opt);
+    await sleep(700);
+  }
+
+  // 3) Done
+  const done = deepAll(modal, "button").find(b => vis(b) && /^done$/i.test(txt(b)));
+  if (!done) return { ok: false, err: 'no "Done" button in the dialog' };
+  click(done);
+  const t0 = Date.now();
+  while (Date.now() - t0 < 30000) {
+    await sleep(400);
+    const m = findModal();
+    if (!m) break;
+    const bad = deepAll(m, ".slds-has-error, .slds-theme_error, .slds-form-element__help").find(e => vis(e) && txt(e));
+    if (bad && Date.now() - t0 > 2500) return { ok: false, err: "dialog shows an error: " + txt(bad).slice(0, 160) };
+  }
+  if (findModal()) return { ok: false, err: 'the dialog did not close after "Done"' };
+  await sleep(1500);
+  const toast = deepAll(document, ".slds-notify_toast, .toastMessage, .forceToastMessage").map(txt).filter(Boolean).join(" | ");
+  if (/error|fail|can.?t|unable|required/i.test(toast)) return { ok: false, err: "Salesforce said: " + toast.slice(0, 200) };
+  return { ok: true, msg: toast ? toast.slice(0, 120) : "done" };
+}
+
+// Search page -> the link of the case with this number (returns its href, or clicks it when it has none).
+async function sfFindCaseProbe(num) {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const txt = el => (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+  const vis = el => !!(el && (el.offsetWidth || el.offsetHeight || (el.getClientRects && el.getClientRects().length)));
+  function deepAll(root, sel, out) {
+    out = out || []; let all = [];
+    try { root.querySelectorAll(sel).forEach(e => out.push(e)); all = root.querySelectorAll("*"); } catch (e) {}
+    for (const e of all) if (e.shadowRoot) deepAll(e.shadowRoot, sel, out);
+    return out;
+  }
+  const t0 = Date.now();
+  while (Date.now() - t0 < 45000) {
+    await sleep(300);
+    if (document.readyState === "loading") continue;
+    const a = deepAll(document, "a").find(x => vis(x) && txt(x) === num);
+    if (!a) continue;
+    const h = a.getAttribute("href");
+    if (h && /\/Case\//i.test(h)) return { href: new URL(h, document.location.href).href };
+    a.click();
+    return { clicked: true };
+  }
+  return { err: "case " + num + " not found on the search page" };
+}
+
+// In a worker tab: open the case (by saved link, or by searching its number) and run the Closed / Select Closed Status / Done steps.
+async function closeCaseInTab(tabId, caseNo, url, wantStatus, force) {
+  let clicked = false;
+  if (!url) {
+    const f = await probe(tabId, sfUrl(caseNo), sfFindCaseProbe, [caseNo]);
+    if (!f || f.err) throw new Error(f ? f.err : "no answer from the search page");
+    if (f.href) url = f.href; else clicked = true;
+  }
+  if (clicked) { await sleep(1500); return await runOn(tabId, sfCloseProbe, [caseNo, wantStatus, !!force]); }
+  return await probe(tabId, url, sfCloseProbe, [caseNo, wantStatus, !!force]);
+}
+
+// Run mode "complete" / "cancel": search each pasted WO in Salesforce, then close its (single) case.
+async function actionOnce(tabId, id, settleMs, action, force) {
+  const wantStatus = action === "cancel" ? SF_CANCEL_STATUS : SF_CLOSE_STATUS;
+  const label = action === "cancel" ? "CANCELLED" : "CLOSED";
+  const at = () => Date.now();
+  const sf = await probe(tabId, sfUrl(id), sfProbe, [id, CFG.sf, settleMs, !!CFG.sfAnyDone]);
+  if (!sf) return { result: "ERROR: no answer from Salesforce", note: "", sf: "(no answer)" };
+  if (sf.state === "unsure") return { result: "SKIPPED", note: `Salesforce search unclear: ${sf.why}`, sf: "(unsure)", sfSnap: sf.snap || "" };
+  if (sf.state === "nocase") return { result: "SKIPPED", note: "no case found in Salesforce", sf: "No case found", sfSnap: sf.snap || "" };
+  const caseNo = sf.firstNo || sf.caseNo || "";
+  const base = { sf: sf.status, sfSnap: sf.snap || "", caseUrl: sf.caseUrl || "", caseNo };
+  if (!sf.single) return { result: "SKIPPED", note: `several cases (${sf.caseNo}), not touched. Use the buttons on the row`, ...base };
+  if (sf.state === "done" && !force) return { result: "SKIPPED", note: `already ${sf.status}, left unchanged`, ...base };
+  if (action === "cancel" && /cancel/i.test(sf.status || "")) return { result: "SKIPPED", note: `already ${sf.status}`, ...base };
+  const res = await closeCaseInTab(tabId, caseNo, sf.caseUrl, wantStatus, force);
+  if (res && res.ok && res.skipped) return { result: "SKIPPED", note: `case ${caseNo}: ${res.msg}`, ...base };
+  if (res && res.ok) return { result: label, note: `case ${caseNo}: ${res.msg}`, ...base, sf: `${sf.status} -> ${wantStatus}`, act: { ok: true, msg: (action === "cancel" ? "Cancelled" : "Closed") + " in Salesforce (" + res.msg + ")", at: at() } };
+  const err = (res && res.err) || "no answer from the page";
+  return { result: "ERROR: " + err, note: `case ${caseNo}`, ...base, act: { ok: false, msg: err, at: at() } };
+}
+
+async function setAct(runId, id, patch) {
+  const mk = `run:${runId}`;
+  const meta = (await chrome.storage.local.get(mk))[mk];
+  const i = meta ? meta.ids.indexOf(id) : -1;
+  if (i < 0) return null;
+  const k = `row:${runId}:${i}`;
+  const row = (await chrome.storage.local.get(k))[k];
+  if (!row) return null;
+  row.act = Object.assign({}, row.act, patch);
+  await chrome.storage.local.set({ [k]: row });
+  return row;
+}
+const sfCloseQ = []; let sfCloseActive = 0, sfCloseN = 3;   // queue of cases to close, run in parallel (number of tabs from the run / popup)
+async function tabsFor(runId) {
+  const mk = `run:${runId}`;
+  const meta = (await chrome.storage.local.get(mk))[mk];
+  const last = await chrome.storage.local.get("lastTabs");
+  return Math.max(1, Math.min(10, (meta && meta.opts && meta.opts.tabs) || last.lastTabs || 3));
+}
+let sfWinN = 0;
+async function winFor(runId) {   // mini-window mode of the run (or the popup setting)
+  const mk = `run:${runId}`;
+  const meta = (await chrome.storage.local.get(mk))[mk];
+  const last = await chrome.storage.local.get("lastWin");
+  return meta && meta.opts && meta.opts.useWindows !== undefined ? !!meta.opts.useWindows : !!last.lastWin;
+}
+function pumpSfClose() {
+  while (sfCloseQ.length && sfCloseActive < sfCloseN) {
+    const job = sfCloseQ.shift(); sfCloseActive++;
+    completeSf(job.runId, job.id, job.action, job.force).catch(() => {}).finally(() => { sfCloseActive--; pumpSfClose(); });
+  }
+}
+async function completeSf(runId, id, action, force) {
+  const wantStatus = action === "cancel" ? SF_CANCEL_STATUS : SF_CLOSE_STATUS;
+  const did = action === "cancel" ? "Cancelled" : "Closed";
+  const row = await setAct(runId, id, { busy: "Completing...", msg: "", ok: null });
+  if (!row) return;
+  const caseNo = row.caseNo || ((/(\d{6,})/.exec(row.sf || "") || [])[1]) || "";
+  if (!row.caseUrl && !caseNo) { await setAct(runId, id, { busy: "", ok: false, msg: "No case number found for this row.", at: Date.now() }); return; }
+  let tabId = null, winId = null, keep = false;
+  try {
+    if (await winFor(runId)) {
+      const k = sfWinN++ % 8;
+      const win = await chrome.windows.create({ url: "about:blank", focused: false, state: "normal", width: 700, height: 500, left: 40 + k * 30, top: 40 + k * 30 });
+      winId = win.id; tabId = win.tabs[0].id;
+    } else tabId = (await chrome.tabs.create({ url: "about:blank", active: false })).id;
+    workerTabs.add(tabId);
+    const res = await closeCaseInTab(tabId, caseNo, row.caseUrl, wantStatus, force);
+    if (res && res.ok && res.skipped) await setAct(runId, id, { busy: "", ok: true, msg: "Skipped: " + res.msg + ". Tick Force to change it.", at: Date.now() });
+    else if (res && res.ok) await setAct(runId, id, { busy: "", ok: true, msg: did + " in Salesforce (" + res.msg + "). Re-process to verify.", at: Date.now() });
+    else { keep = true; await setAct(runId, id, { busy: "", ok: false, msg: ((res && res.err) || "no answer from the page") + " (tab left open)", at: Date.now() }); }
+  } catch (e) {
+    keep = true;
+    await setAct(runId, id, { busy: "", ok: false, msg: "error: " + (e.message || e) + " (tab left open)", at: Date.now() });
+  } finally {
+    if (tabId !== null) {
+      workerTabs.delete(tabId);
+      if (!keep) { if (winId !== null) chrome.windows.remove(winId).catch(() => {}); else chrome.tabs.remove(tabId).catch(() => {}); }
+    }
+  }
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg.type === "completeSf") {
+    (async () => {   // one id, or a list (bulk)
+      sfCloseN = await tabsFor(msg.runId);
+      for (const id of (msg.ids || [msg.id])) {
+        const row = await setAct(msg.runId, id, { busy: "Queued...", msg: "", ok: null });
+        if (!row) continue;
+        sfCloseQ.push({ runId: msg.runId, id, action: msg.action === "cancel" ? "cancel" : "complete", force: !!msg.force });
+        pumpSfClose();
+      }
+    })();
+    sendResponse({ ok: true });
+    return;
+  }
   if (msg.type === "recheck") {
+    if (rcRun && rcRun === msg.runId) {   // a re-check of this run is already going: join its queue
+      (async () => { for (let k = 0; k < 50 && !activeRC; k++) await sleep(100); await addToRecheck(msg.runId, msg.ids || []); })();
+      sendResponse({ ok: true, queued: true });
+      return;
+    }
     if (running) { sendResponse({ error: "A run is already in progress." }); return; }
-    running = true;
+    running = true; rcRun = msg.runId;
     (async () => {
       let o;
       try {
@@ -934,7 +1271,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const anyDone = msg.sfAnyDone !== false;
         CFG = {
           sc: source === "SC" ? firstList : [], dt: source === "DT" ? firstList : [], sf: sfList,
-          confirmFalse: meta.confirmFalse !== false, sfAlways: op.sfAlways !== false, sfAnyDone: anyDone,
+          confirmFalse: meta.confirmFalse !== false, sfAlways: op.sfAlways !== false, sfAnyDone: anyDone, details: meta.details === true,
           firstName: L.firstName, firstRaw, sfName: L.sfName, sfRaw
         };
         o = {
@@ -945,7 +1282,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         meta.sfAnyDone = anyDone;
         await chrome.storage.local.set({ [mk]: meta });
         sendResponse({ ok: true });
-      } catch (e) { running = false; sendResponse({ error: "Could not start the re-check: " + (e.message || e) }); return; }
+      } catch (e) { running = false; rcRun = null; sendResponse({ error: "Could not start the re-check: " + (e.message || e) }); return; }
       recheck(msg.runId, msg.ids || [], o);
     })();
     return true;
@@ -966,11 +1303,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (!sfList.length) { running = false; sendResponse({ error: "The Salesforce done list is empty. Open the settings and add a status." }); return; }
       CFG = {
         sc: source === "SC" ? firstList : [], dt: source === "DT" ? firstList : [], sf: sfList,
-        confirmFalse: msg.confirmFalse !== false, sfAlways: msg.sfAlways !== false, sfAnyDone: msg.sfAnyDone !== false,
+        confirmFalse: msg.confirmFalse !== false, sfAlways: msg.sfAlways !== false, sfAnyDone: msg.sfAnyDone !== false, details: msg.details !== false,
         firstName: first.active, firstRaw: firstRaw.slice(), sfName: S.SF.active, sfRaw: sfRaw.slice()
       };
       sendResponse({ ok: true });
-      run(msg.ids, msg.tabs, !!msg.useWindows, Math.max(0, Number(msg.settle) || 1.5) * 1000, source, msg.origin || null);
+      run(msg.ids, msg.tabs, !!msg.useWindows, Math.max(0, Number(msg.settle) || 1.5) * 1000, source, msg.origin || null, msg.action === "complete" || msg.action === "cancel" ? msg.action : null, !!msg.force);
     } catch (e) { running = false; sendResponse({ error: "Could not start: " + (e.message || e) }); }
   })();
   return true;

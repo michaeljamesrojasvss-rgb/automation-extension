@@ -39,7 +39,10 @@
   <label><input id="confirm" type="checkbox" checked> Double-check FALSE results (safer, slower)</label>
   <label><input id="sfall" type="checkbox" checked> Also check Salesforce when the portal status doesn't match (slower, fills the Salesforce column)</label>
   <label><input id="sfany" type="checkbox" checked> Salesforce with several cases: OK if any one case is in a done status (extra cases are usually cancelled duplicates)</label>
+  <label><input id="det" type="checkbox" checked> Collect details for the report: actual ServiceChannel status, attachments (names, when added, WO # and service description read from the PDF) and the site's Salesforce work orders for the same month (slower)</label>
     <label><input id="win" type="checkbox"> Use small separate windows instead of tabs</label>
+  <label>Action: <select id="action"><option value="check">Check (compare statuses)</option><option value="complete">Complete Salesforce (search each WO, close its case)</option><option value="cancel">Cancel Salesforce (search each WO, close as Cancelled)</option></select></label>
+  <label><input id="force" type="checkbox"> Force: also change cases that are already closed / complete (off = leave them as they are)</label>
   <p style="margin:8px 0 4px">WO IDs (newline, comma, or space separated):</p>
   <textarea id="ids"></textarea>
   <button id="run">Run</button>

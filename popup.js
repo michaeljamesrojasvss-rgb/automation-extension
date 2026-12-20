@@ -15,7 +15,9 @@ function refresh() { fillPresets("preset", "preview", $("source").value); fillPr
 
 async function init() {
   S = await getSettings();
-  const d = await chrome.storage.local.get(["lastIds", "lastTabs", "lastSettle", "lastWin", "lastSource", "lastConfirm", "lastSfAll", "lastSfAny"]);
+  const d = await chrome.storage.local.get(["lastIds", "lastTabs", "lastSettle", "lastWin", "lastSource", "lastConfirm", "lastSfAll", "lastSfAny", "lastDet", "lastAction", "lastForce"]);
+  if (d.lastForce) $("force").checked = true;
+  if (d.lastAction) $("action").value = d.lastAction;
   if (d.lastIds) $("ids").value = d.lastIds;
   if (d.lastTabs) $("tabs").value = d.lastTabs;
   if (d.lastSettle !== undefined) $("settle").value = d.lastSettle;
@@ -23,6 +25,7 @@ async function init() {
   if (d.lastConfirm === false) $("confirm").checked = false;
   if (d.lastSfAll === false) $("sfall").checked = false;
   if (d.lastSfAny === false) $("sfany").checked = false;
+  if (d.lastDet === false) $("det").checked = false;
   if (d.lastSource) $("source").value = d.lastSource;
   refresh();
 }
@@ -36,10 +39,12 @@ $("run").onclick = async () => {
   const ids = [...new Set($("ids").value.split(/[\s,;]+/).map(x => x.trim().replace(/^["'`(\[{<]+|["'`)\]}>.:]+$/g, "")).filter(Boolean))];
   const tabs = Math.max(1, Math.min(10, parseInt($("tabs").value) || 3));
   const settle = Math.max(0, parseFloat($("settle").value) || 1.5);
-  const sfAnyDone = $("sfany").checked, sfAlways = $("sfall").checked, useWindows = $("win").checked, confirmFalse = $("confirm").checked, source = $("source").value;
+  const details = $("det").checked, sfAnyDone = $("sfany").checked, sfAlways = $("sfall").checked, useWindows = $("win").checked, confirmFalse = $("confirm").checked, source = $("source").value;
   if (!ids.length) { $("msg").textContent = "Enter at least one WO ID."; return; }
-  await chrome.storage.local.set({ lastIds: $("ids").value, lastTabs: tabs, lastSettle: settle, lastWin: useWindows, lastSource: source, lastConfirm: confirmFalse, lastSfAll: sfAlways, lastSfAny: sfAnyDone });
-  const res = await chrome.runtime.sendMessage({ type: "run", ids, tabs, settle, useWindows, source, confirmFalse, sfAlways, sfAnyDone });
+  const action = $("action").value;
+  if (action !== "check" && !confirm(`${action === "cancel" ? "CANCEL" : "COMPLETE"} the Salesforce case of ${ids.length} WO(s)?\n\nEach WO is searched in Salesforce and its case is closed. Cases that are already closed (unless Force is ticked), or WOs with several cases, are skipped.`)) return;
+  await chrome.storage.local.set({ lastIds: $("ids").value, lastTabs: tabs, lastSettle: settle, lastWin: useWindows, lastSource: source, lastConfirm: confirmFalse, lastSfAll: sfAlways, lastSfAny: sfAnyDone, lastDet: details, lastAction: action, lastForce: $("force").checked });
+  const res = await chrome.runtime.sendMessage({ type: "run", ids, tabs, settle, useWindows, source, confirmFalse, sfAlways, sfAnyDone, details, action, force: $("force").checked });
   if (res && res.error) { $("msg").textContent = res.error; return; }
   window.close();
 };
