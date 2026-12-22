@@ -1,0 +1,47 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Tasks</title>
+<style>
+  :root{--accent:#0f548c;--muted:#666;--line:#e3e3e3}
+  body{font:13px system-ui,sans-serif;margin:0;padding:10px 12px;color:#222}
+  body.tab{max-width:720px;margin:0 auto;padding:20px}
+  header{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+  h1{font-size:15px;margin:0;flex:1}
+  header button{font-size:12px;padding:3px 8px;cursor:pointer;border:1px solid #bbb;background:#f3f3f3;border-radius:3px}
+  #add{display:flex;gap:6px;margin-bottom:10px}
+  #newTitle{flex:1;padding:6px 8px;font:inherit;border:1px solid #bbb;border-radius:3px}
+  #newTitle:focus{outline:2px solid var(--accent);outline-offset:-1px;border-color:var(--accent)}
+  #addBtn{padding:6px 12px;cursor:pointer;background:var(--accent);color:#fff;border:0;border-radius:3px}
+  ul{list-style:none;margin:0;padding:0}
+  li{display:flex;align-items:flex-start;gap:8px;padding:5px 2px;border-bottom:1px solid var(--line)}
+  li:hover{background:#f7f9fb}
+  li input[type=checkbox]{margin:2px 0 0;cursor:pointer;flex:none}
+  .title{flex:1;word-break:break-word;cursor:text;min-height:1.2em}
+  .title[contenteditable=true]{outline:2px solid var(--accent);outline-offset:1px;background:#fff}
+  li.done .title{text-decoration:line-through;color:#999}
+  .del{visibility:hidden;border:0;background:none;color:#a00;font-size:15px;line-height:1;cursor:pointer;padding:0 4px}
+  li:hover .del,.del:focus{visibility:visible}
+  .empty{color:var(--muted);padding:12px 2px}
+  #doneHead{margin-top:14px;color:var(--muted);cursor:pointer;user-select:none;font-size:12px}
+  #undo{position:fixed;left:12px;right:12px;bottom:12px;background:#333;color:#fff;padding:8px 10px;border-radius:4px;display:flex;align-items:center;gap:8px}
+  #undo span{flex:1}
+  #undo button{background:none;border:0;color:#7cc4ff;font-weight:600;cursor:pointer}
+  .hint{color:var(--muted);font-size:11.5px;margin-top:14px}
+  [hidden]{display:none!important}
+</style></head>
+<body>
+  <header>
+    <h1>Tasks</h1>
+    <button id="openTab" title="Open Tasks in a full browser tab">Open in tab ↗</button>
+  </header>
+  <div id="add">
+    <input id="newTitle" type="text" placeholder="Add a task and press Enter" autocomplete="off">
+    <button id="addBtn">Add</button>
+  </div>
+  <ul id="open"></ul>
+  <div id="doneHead" hidden></div>
+  <ul id="done"></ul>
+  <div class="hint">Double-click a task to rename it. Shortcut to open this panel: <span id="keys">not set</span> (change it at chrome://extensions/shortcuts).</div>
+  <div id="undo" hidden><span></span><button>Undo</button></div>
+  <script src="tasks-store.js"></script>
+  <script src="tasks.js"></script>
+</body></html>

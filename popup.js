@@ -124,3 +124,13 @@ $("olClear").onclick = async () => {
   await chrome.storage.local.remove(["outlookEmails", "outlookAnswers"]); olCount(); $("olMsg").textContent = "Cleared.";
 };
 olLoad();
+
+// ---------------- Tasks ----------------
+// The side panel must open straight from the click (no await before it), so the window id is read up front.
+let popupWindowId = null;
+chrome.windows.getCurrent().then(w => { popupWindowId = w.id; });
+$("openTasks").onclick = () => {
+  const tab = () => chrome.tabs.create({ url: chrome.runtime.getURL("tasks/tasks.html?view=tab") });
+  const opening = popupWindowId !== null && chrome.sidePanel ? chrome.sidePanel.open({ windowId: popupWindowId }) : Promise.reject();
+  opening.then(() => window.close(), () => { tab(); window.close(); });
+};
