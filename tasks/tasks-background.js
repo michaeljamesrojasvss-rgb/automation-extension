@@ -1,14 +1,139 @@
-// Tasks: the keyboard shortcut opens the Tasks side panel.
-// sidePanel.open must be called straight from the shortcut (no await before it), or Chrome refuses it.
+// Tasks in the background:
+// * the keyboard shortcut opens the Tasks side panel
+//   (sidePanel.open must be called straight from the shortcut - no await before it - or Chrome refuses it)
+// * timers: an alarm at each timer's due time, a notification when it's due (Done / Snooze buttons,
+//   stays until you act; reminds again every few minutes while overdue - see Settings in Up next),
+//   and the overdue count on the extension icon.
+importScripts("tasks/tasks-store.js", "tasks/timers.js");
 (() => {
   const OPEN_COMMAND = "open-tasks";             // must match the "commands" key in manifest.json
   const TAB_URL = "tasks/tasks.html?view=tab";
+  const ALARM = "task-timer:";                   // + task id: that timer is due
+  const TICK = "task-timer-tick";                // every minute: reminders and the badge
+  const NOTE = "task-timer:";                    // notification id + task id
+  const FOCUS_KEY = "tasksFocusRequest";         // asks open Tasks views to show a task
+  const ICON = "tasks/timer-128.png";
 
-  const openInTab = () => chrome.tabs.create({ url: chrome.runtime.getURL(TAB_URL) });
+  const openInTab = (hash = "") => chrome.tabs.create({ url: chrome.runtime.getURL(TAB_URL + hash) });
 
   chrome.commands.onCommand.addListener((command, tab) => {
     if (command !== OPEN_COMMAND) return;
     if (!tab || !chrome.sidePanel) { openInTab(); return; }
-    chrome.sidePanel.open({ windowId: tab.windowId }).catch(openInTab);
+    chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => openInTab());
   });
+
+  // ---------------- alarms ----------------
+  let busy = Promise.resolve();
+  const serial = fn => (busy = busy.then(fn, fn).catch(err => console.warn("Tasks timers:", err)));
+
+  // One alarm per running timer, at its due time; the minute tick for the rest.
+  async function reschedule() {
+    const doc = await TaskStore.load();
+    const want = new Map();
+    for (const it of TaskTimers.list(doc)) if (it.state === "running") want.set(ALARM + it.node.id, +new Date(it.node.timer.dueAt));
+    for (const a of await chrome.alarms.getAll()) {
+      if (!a.name.startsWith(ALARM)) continue;
+      if (!want.has(a.name)) chrome.alarms.clear(a.name);
+      else if (Math.abs(a.scheduledTime - want.get(a.name)) < 1000) want.delete(a.name);
+    }
+    for (const [name, when] of want) chrome.alarms.create(name, { when: Math.max(when, Date.now() + 1000) });
+    if (!(await chrome.alarms.get(TICK))) chrome.alarms.create(TICK, { periodInMinutes: 1 });
+    await check(doc);
+  }
+
+  // Alerts for overdue timers, the badge, and notifications of timers that ended.
+  async function check(doc) {
+    doc = doc || await TaskStore.load();
+    const settings = await TaskTimers.loadSettings();
+    const remind = Math.max(0, parseFloat(settings.remind) || 0);
+    const due = TaskTimers.dueAlerts(doc, new Date(), remind);
+    for (const it of due) await notify(it, settings);
+    if (due.length) await TaskStore.mutate(d => due.forEach(it => TaskTimers.markNotified(d, it.node.id)));
+    // close notifications whose timer is gone
+    const live = new Set(TaskTimers.list(doc).filter(it => it.state === "overdue").map(it => NOTE + it.node.id));
+    const shown = await chrome.notifications.getAll();
+    Object.keys(shown).forEach(id => { if (id.startsWith(NOTE) && !live.has(id)) chrome.notifications.clear(id); });
+    await badge(doc);
+  }
+
+  async function notify(it, settings) {
+    const snooze = TaskTimers.parseDuration(settings.snooze, false);
+    const where = it.path.slice(0, -1).map(n => n.title).join(" › ");
+    const late = -it.secs >= 60 ? ` (${TaskTimers.durLabel(-it.secs)} overdue)` : "";
+    const opts = {
+      type: "basic", iconUrl: chrome.runtime.getURL(ICON),
+      title: "⏰ " + it.node.title,
+      message: (where || "Timer is up") + late,
+      contextMessage: "Click to open the task",
+      buttons: [{ title: "✓ Done" }, { title: snooze > 0 ? `Snooze ${TaskTimers.durLabel(snooze)}` : "Snooze" }],
+      requireInteraction: true, priority: 2, silent: false
+    };
+    await chrome.notifications.clear(NOTE + it.node.id);
+    await chrome.notifications.create(NOTE + it.node.id, opts);
+  }
+
+  // The overdue count on the extension icon (left alone while the WO checker shows its progress, like "3/10").
+  async function badge(doc) {
+    const n = TaskTimers.list(doc).filter(it => it.state !== "running").length;
+    const cur = await chrome.action.getBadgeText({});
+    if (cur.includes("/")) return;
+    const text = n ? String(n) : "";
+    if (cur !== text) {
+      await chrome.action.setBadgeText({ text });
+      if (n) chrome.action.setBadgeBackgroundColor({ color: "#c62828" });
+    }
+    chrome.action.setTitle({ title: n ? `WO Status Checker - ${n} task timer${n > 1 ? "s" : ""} need attention` : "WO Status Checker" });
+  }
+
+  chrome.alarms.onAlarm.addListener(a => {
+    if (a.name === TICK || a.name.startsWith(ALARM)) serial(() => check());
+  });
+
+  // ---------------- notification buttons ----------------
+  chrome.notifications.onButtonClicked.addListener((nid, index) => {
+    if (!nid.startsWith(NOTE)) return;
+    const id = nid.slice(NOTE.length);
+    chrome.notifications.clear(nid);
+    serial(async () => {
+      if (index === 0) await TaskStore.mutate(d => TaskTimers.setDone(d, id, true));
+      else {
+        const secs = TaskTimers.parseDuration((await TaskTimers.loadSettings()).snooze, false);
+        await TaskStore.mutate(d => TaskTimers.start(d, id, secs > 0 ? secs : 300, new Date(), `snoozed ${TaskTimers.durLabel(secs > 0 ? secs : 300)}`));
+      }
+    });
+  });
+
+  // Click: show the task - its page (if it belongs to one) and the Tasks panel on it.
+  chrome.notifications.onClicked.addListener(nid => {
+    if (!nid.startsWith(NOTE)) return;
+    const id = nid.slice(NOTE.length);
+    chrome.notifications.clear(nid);
+    chrome.windows.getLastFocused(win => {
+      const opened = win && chrome.sidePanel ? chrome.sidePanel.open({ windowId: win.id }) : Promise.reject();
+      serial(async () => {
+        const doc = await TaskStore.load();
+        const path = TaskStore.pathTo(doc, id);
+        if (!path.length) return;
+        await chrome.storage.local.set({ [FOCUS_KEY]: { id, at: Date.now() } });
+        const url = TaskTimers.pageOf(path);
+        if (url) {
+          const t = (await chrome.tabs.query({})).find(x => TaskStore.sameUrl(x.url, url));
+          if (t) { await chrome.tabs.update(t.id, { active: true }); await chrome.windows.update(t.windowId, { focused: true }); }
+          else await chrome.tabs.create({ url });
+        }
+        await opened.catch(() => openInTab("#" + encodeURIComponent(path.length > 1 ? path[path.length - 2].id : id)));
+      });
+    });
+  });
+
+  // ---------------- keep in step ----------------
+  let soon = 0;
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local" || !(changes[TaskStore.STORAGE_KEY] || changes[TaskTimers.SETTINGS_KEY])) return;
+    clearTimeout(soon);
+    soon = setTimeout(() => serial(reschedule), 300);
+  });
+  chrome.runtime.onStartup.addListener(() => serial(reschedule));
+  chrome.runtime.onInstalled.addListener(() => serial(reschedule));
+  serial(reschedule);
 })();

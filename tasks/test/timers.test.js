@@ -1,0 +1,168 @@
+// Run from the extension folder:  node --test tasks/test/*.test.js
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const T = require("../tasks-store.js");
+const TM = require("../timers.js");
+
+const at = iso => new Date(iso);
+const NOW = at("2026-12-23T10:00:00Z");
+
+function outline(spec) {
+  const doc = T.newDoc();
+  const build = list => list.map(([id, kids = [], extra = {}]) => Object.assign(T.newNode(id, undefined, id), { children: build(kids) }, extra));
+  doc.tasks = build(spec);
+  return doc;
+}
+const node = (doc, id) => T.find(doc, id).node;
+
+test("parseDuration reads minutes, units and clock times", () => {
+  assert.equal(TM.parseDuration("5"), 300);
+  assert.equal(TM.parseDuration("1.5"), 90);
+  assert.equal(TM.parseDuration("30s"), 30);
+  assert.equal(TM.parseDuration("5m"), 300);
+  assert.equal(TM.parseDuration("5 min"), 300);
+  assert.equal(TM.parseDuration("1h 30"), 5400);
+  assert.equal(TM.parseDuration("1h30m"), 5400);
+  assert.equal(TM.parseDuration("2h"), 7200);
+  assert.equal(TM.parseDuration(""), -1);
+  assert.equal(TM.parseDuration("soon"), -1);
+  const local = new Date(2026, 11, 23, 14, 0, 0);                        // 2:00 pm local
+  assert.equal(TM.parseDuration("3:30 pm", true, local), 5400);
+  assert.equal(TM.parseDuration("3pm", true, local), 3600);
+  assert.equal(TM.parseDuration("1:00 pm", true, local), 23 * 3600);        // passed: tomorrow
+  assert.equal(TM.parseDuration("2:30", true, local), 1800);              // no am/pm: next time the clock shows it
+  assert.equal(TM.parseDuration("1:00", true, local), 11 * 3600);
+  assert.equal(TM.parseDuration("3:30 pm", false, local), -1);
+  assert.equal(TM.parseDuration("25:00", true, local), -1);
+});
+
+test("labels", () => {
+  assert.equal(TM.durLabel(45), "45s");
+  assert.equal(TM.durLabel(300), "5m");
+  assert.equal(TM.durLabel(330), "5m 30s");
+  assert.equal(TM.durLabel(5400), "1h 30m");
+  assert.equal(TM.clock(252), "4:12");
+  assert.equal(TM.clock(3723), "1:02:03");
+  assert.deepEqual(TM.durationList("2, 5m; 30s, nope"), [120, 300, 30]);
+});
+
+test("normAuto accepts the template / older shapes", () => {
+  assert.deepEqual(TM.normAuto({ duration: "5m", start: "afterPrevious" }), { seconds: 300, ask: false, question: "", start: "afterPrevious" });
+  assert.deepEqual(TM.normAuto({ ask: true, question: "When is the ETA?", start: "afterPrevious" }), { seconds: 0, ask: true, question: "When is the ETA?", start: "afterPrevious" });
+  assert.deepEqual(TM.normAuto({ minutes: 2, start: "bogus" }), { seconds: 120, ask: false, question: "", start: "afterPrevious" });
+  assert.deepEqual(TM.normAuto({ ask: "How long?" }), { seconds: 0, ask: true, question: "How long?", start: "afterPrevious" });
+  assert.equal(TM.normAuto({ duration: "nope" }), null);
+  assert.equal(TM.normAuto(null), null);
+  assert.equal(TM.planLabel({ duration: "5m", start: "now" }), "5m, when added");
+});
+
+test("start, stop and history", () => {
+  const doc = outline([["a"]]);
+  assert.equal(TM.start(doc, "a", 300, NOW), true);
+  assert.deepEqual(node(doc, "a").timer, { state: "running", startedAt: "2026-12-23T10:00:00.000Z", dueAt: "2026-12-23T10:05:00.000Z", seconds: 300, notifiedAt: "" });
+  assert.equal(TM.start(doc, "a", 0, NOW), false);
+  TM.stop(doc, "a", "stopped", NOW);
+  assert.equal(node(doc, "a").timer, null);
+  assert.deepEqual(node(doc, "a").history.map(h => h.kind + ":" + h.what), ["start:timer 5m started", "end:stopped"]);
+  assert.equal(TM.stop(doc, "a"), false);
+});
+
+test("done ends the timer and starts the next open task's planned timer (afterPrevious only)", () => {
+  const doc = outline([["p", [
+    ["s1"],
+    ["s2", [], { autoTimer: { duration: "5m", start: "afterPrevious" } }],
+    ["s3", [], { autoTimer: { duration: "5m", start: "manual" } }]
+  ]]]);
+  TM.start(doc, "s1", 60, NOW);
+  let r = TM.setDone(doc, "s1", true, NOW);
+  assert.equal(node(doc, "s1").timer, null);
+  assert.deepEqual(r, { started: ["s2"], ask: [] });
+  assert.equal(node(doc, "s2").timer.dueAt, "2026-12-23T10:05:00.000Z");
+  r = TM.setDone(doc, "s2", true, NOW);
+  assert.deepEqual(r, { started: [], ask: [] });                         // s3 is manual
+  assert.equal(node(doc, "s3").timer, null);
+  r = TM.setDone(doc, "s1", false, NOW);                                  // un-ticking starts nothing
+  assert.deepEqual(r, { started: [], ask: [] });
+});
+
+test("the next task skips closed ones; an ask timer waits for its length", () => {
+  const doc = outline([["p", [
+    ["s1"], ["s2"],
+    ["s3", [], { autoTimer: { ask: true, question: "When is the ETA?", start: "afterPrevious" } }]
+  ]]]);
+  TM.setDone(doc, "s1", true, NOW);                                       // next open one is s2: no plan
+  assert.equal(node(doc, "s3").timer, null);
+  const r = TM.setCancelled(doc, "s2", true, NOW);                        // N/A counts as closed too
+  assert.deepEqual(r, { started: [], ask: ["s3"] });
+  assert.equal(node(doc, "s3").timer.state, "ask");
+  assert.equal(node(doc, "s3").timer.question, "When is the ETA?");
+});
+
+test("N/A ends every timer in the branch and starts the next planned one", () => {
+  const doc = outline([["p", [
+    ["if", [["e1"], ["e2"]]],
+    ["next", [], { autoTimer: { duration: "2m" } }]
+  ]]]);
+  TM.start(doc, "e1", 60, NOW); TM.start(doc, "e2", 60, NOW);
+  const r = TM.setCancelled(doc, "if", true, NOW);
+  assert.equal(node(doc, "e1").timer, null);
+  assert.equal(node(doc, "e2").timer, null);
+  assert.deepEqual(r.started, ["next"]);
+});
+
+test("startNowIn starts 'now' planned timers in a new task tree", () => {
+  const doc = outline([["r", [
+    ["a", [], { autoTimer: { duration: "10m", start: "now" } }],
+    ["b", [["b1", [], { autoTimer: { ask: true, start: "now" } }]], { autoTimer: { duration: "5m" } }]
+  ]]]);
+  const r = TM.startNowIn(doc, "r", NOW);
+  assert.deepEqual(r, { started: ["a"], ask: ["b1"] });
+  assert.equal(node(doc, "b").timer, null);
+});
+
+test("startPlanned does nothing on closed tasks or when a timer runs", () => {
+  const doc = outline([["a", [], { autoTimer: { duration: "5m" } }], ["b", [], { autoTimer: { duration: "5m" } }]]);
+  T.setDone(doc, "a", true);
+  assert.equal(TM.startPlanned(doc, "a", NOW), null);
+  TM.start(doc, "b", 60, NOW);
+  assert.equal(TM.startPlanned(doc, "b", NOW), null);
+  assert.equal(node(doc, "b").timer.seconds, 60);
+  TM.setPlan(doc, "b", { duration: "3m", start: "manual" });
+  assert.deepEqual(node(doc, "b").autoTimer, { seconds: 180, ask: false, question: "", start: "manual" });
+  TM.setPlan(doc, "b", null);
+  assert.equal(node(doc, "b").autoTimer, null);
+});
+
+test("Up next order: waiting, overdue (longest first), running (soonest first); N/A branches left out", () => {
+  const doc = outline([["r", [["a"], ["b"], ["c"], ["d"], ["na", [["x"]]]]]]);
+  TM.start(doc, "a", 600, NOW);                                           // due 10:10
+  TM.start(doc, "b", 60, NOW);                                            // due 10:01
+  TM.start(doc, "c", 60, at("2026-12-23T09:00:00Z"));                     // due 9:01 (very overdue)
+  TM.askFor(doc, "d", "ETA?", NOW);
+  TM.start(doc, "x", 60, NOW);
+  node(doc, "na").cancelled = true;
+  const later = at("2026-12-23T10:02:00Z");
+  const l = TM.list(doc, later);
+  assert.deepEqual(l.map(i => i.node.id + ":" + i.state), ["d:ask", "c:overdue", "b:overdue", "a:running"]);
+  assert.equal(l[3].secs, 480);
+  assert.deepEqual(l[1].path.map(n => n.id), ["r", "c"]);
+});
+
+test("alerts: once when due, again after the remind interval, never with 0", () => {
+  const doc = outline([["a"]]);
+  TM.start(doc, "a", 60, NOW);
+  assert.equal(TM.dueAlerts(doc, at("2026-12-23T10:00:30Z")).length, 0);
+  assert.equal(TM.dueAlerts(doc, at("2026-12-23T10:01:00Z")).length, 1);
+  TM.markNotified(doc, "a", at("2026-12-23T10:01:00Z"));
+  assert.equal(TM.dueAlerts(doc, at("2026-12-23T10:03:00Z"), 5).length, 0);
+  assert.equal(TM.dueAlerts(doc, at("2026-12-23T10:06:00Z"), 5).length, 1);
+  assert.equal(TM.dueAlerts(doc, at("2026-12-23T11:00:00Z"), 0).length, 0);
+});
+
+test("pageOf finds the nearest connected page above", () => {
+  const doc = outline([["r", [["a", [["b"]]]]]]);
+  T.setPageLink(doc, "r", "https://a.com/case/1");
+  assert.equal(TM.pageOf(T.pathTo(doc, "b")), "https://a.com/case/1");
+  T.setPageLink(doc, "a", "https://a.com/case/2");
+  assert.equal(TM.pageOf(T.pathTo(doc, "b")), "https://a.com/case/2");
+});

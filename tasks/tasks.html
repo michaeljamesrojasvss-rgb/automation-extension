@@ -1,47 +1,225 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><title>Tasks</title>
 <style>
-  :root{--accent:#0f548c;--muted:#666;--line:#e3e3e3}
-  body{font:13px system-ui,sans-serif;margin:0;padding:10px 12px;color:#222}
-  body.tab{max-width:720px;margin:0 auto;padding:20px}
+  :root{--accent:#0f548c;--muted:#666;--line:#e3e3e3;--guide:#d6dde4;--sel:#e8f1fa}
+  body{font:13px system-ui,sans-serif;margin:0;padding:10px 12px 60px;color:#222}
+  body.tab{max-width:760px;margin:0 auto;padding:20px 20px 70px}
   header{display:flex;align-items:center;gap:8px;margin-bottom:8px}
   h1{font-size:15px;margin:0;flex:1}
   header button{font-size:12px;padding:3px 8px;cursor:pointer;border:1px solid #bbb;background:#f3f3f3;border-radius:3px}
   #add{display:flex;gap:6px;margin-bottom:10px}
   #newTitle{flex:1;padding:6px 8px;font:inherit;border:1px solid #bbb;border-radius:3px}
-  #newTitle:focus{outline:2px solid var(--accent);outline-offset:-1px;border-color:var(--accent)}
+  #newTitle:focus,.composer input:focus{outline:2px solid var(--accent);outline-offset:-1px;border-color:var(--accent)}
   #addBtn{padding:6px 12px;cursor:pointer;background:var(--accent);color:#fff;border:0;border-radius:3px}
   ul{list-style:none;margin:0;padding:0}
-  li{display:flex;align-items:flex-start;gap:8px;padding:5px 2px;border-bottom:1px solid var(--line)}
-  li:hover{background:#f7f9fb}
-  li input[type=checkbox]{margin:2px 0 0;cursor:pointer;flex:none}
-  .title{flex:1;word-break:break-word;cursor:text;min-height:1.2em}
+  ul.kids{margin-left:22px;padding-left:6px;border-left:1px solid var(--guide)}
+  #open>li.node,#done>li.node{border-bottom:1px solid var(--line)}
+
+  .row{display:flex;align-items:flex-start;gap:5px;padding:4px 2px;border-radius:3px;outline:none;position:relative}
+  .row:hover{background:#f7f9fb}
+  .row:focus{background:var(--sel);box-shadow:inset 2px 0 0 var(--accent)}
+  .handle{flex:none;width:12px;color:#bbb;cursor:grab;user-select:none;font-size:11px;line-height:18px;letter-spacing:-3px;visibility:hidden}
+  .row:hover .handle,.row:focus .handle{visibility:visible}
+  .tog{flex:none;width:16px;height:18px;border:0;background:none;padding:0;color:#666;cursor:pointer;font-size:11px}
+  .tog:disabled{cursor:default}
+  .row input[type=checkbox]{margin:3px 0 0;cursor:pointer;flex:none}
+  .title{flex:1;word-break:break-word;cursor:text;min-height:1.2em;line-height:18px;padding-left:3px}
   .title[contenteditable=true]{outline:2px solid var(--accent);outline-offset:1px;background:#fff}
-  li.done .title{text-decoration:line-through;color:#999}
-  .del{visibility:hidden;border:0;background:none;color:#a00;font-size:15px;line-height:1;cursor:pointer;padding:0 4px}
-  li:hover .del,.del:focus{visibility:visible}
+  .count{flex:none;color:var(--muted);font-size:11px;line-height:18px}
+  li.done>.row>.title{text-decoration:line-through;color:#999}
+  .act{flex:none;visibility:hidden;border:0;background:none;font-size:15px;line-height:18px;cursor:pointer;padding:0 4px}
+  .addsub{color:var(--accent)}
+  .del{color:#a00}
+  .row:hover .act,.row:focus .act{visibility:visible}
+
+  .dragging{opacity:.4}
+  .drop-before{box-shadow:inset 0 2px 0 var(--accent)}
+  .drop-after{box-shadow:inset 0 -2px 0 var(--accent)}
+  .drop-inside{background:#d7e8f7;outline:1px dashed var(--accent)}
+
+  .composer{display:flex;gap:6px;padding:3px 2px 3px 36px}
+  .composer input{flex:1;padding:4px 6px;font:inherit;border:1px solid #bbb;border-radius:3px}
+  .composer button{padding:3px 10px;cursor:pointer;background:var(--accent);color:#fff;border:0;border-radius:3px}
+
   .empty{color:var(--muted);padding:12px 2px}
   #doneHead{margin-top:14px;color:var(--muted);cursor:pointer;user-select:none;font-size:12px}
+
+  #menu{position:fixed;z-index:10;background:#fff;border:1px solid #ccc;border-radius:4px;box-shadow:0 4px 14px rgba(0,0,0,.18);padding:4px 0;min-width:210px}
+  #menu button{display:flex;width:100%;gap:16px;justify-content:space-between;border:0;background:none;padding:5px 12px;font:inherit;text-align:left;cursor:pointer}
+  #menu button:hover:not(:disabled),#menu button:focus{background:var(--sel);outline:none}
+  #menu button:disabled{color:#aaa;cursor:default}
+  #menu kbd{font:11px system-ui,sans-serif;color:var(--muted)}
+  #menu .sep{height:1px;background:var(--line);margin:4px 0}
+
   #undo{position:fixed;left:12px;right:12px;bottom:12px;background:#333;color:#fff;padding:8px 10px;border-radius:4px;display:flex;align-items:center;gap:8px}
   #undo span{flex:1}
   #undo button{background:none;border:0;color:#7cc4ff;font-weight:600;cursor:pointer}
   .hint{color:var(--muted);font-size:11.5px;margin-top:14px}
+  #help{margin-top:6px;color:#444;font-size:12px;line-height:1.6}
+  #help kbd{font:11px system-ui,sans-serif;background:#f1f1f1;border:1px solid #ddd;border-radius:3px;padding:0 4px}
+  #tabs{display:flex;gap:2px;border-bottom:1px solid var(--line);margin:0 0 10px}
+  #tabs button{border:0;background:none;padding:5px 12px;font:inherit;cursor:pointer;color:var(--muted);border-bottom:2px solid transparent;margin-bottom:-1px}
+  #tabs button.on{color:var(--accent);border-bottom-color:var(--accent);font-weight:600}
+  #tabPage.linked::after{content:" CF";color:#2a9d4b;font-size:10px}
+  #crumbs{display:flex;flex-wrap:wrap;align-items:center;gap:2px;font-size:12px;margin-bottom:4px}
+  .crumb{border:0;background:none;padding:1px 3px;color:var(--accent);cursor:pointer;font:inherit;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .crumb:hover{text-decoration:underline}
+  #crumbs .sep{color:#aaa}
+  #focusHead{display:flex;align-items:center;gap:6px;margin-bottom:8px}
+  #focusHead h2{font-size:16px;margin:0;flex:1;word-break:break-word;cursor:text}
+  #focusHead h2.done{text-decoration:line-through;color:#999}
+  #focusHead h2[contenteditable=true]{outline:2px solid var(--accent);outline-offset:1px}
+  .back{border:1px solid #ccc;background:#f6f6f6;border-radius:3px;cursor:pointer;padding:1px 7px}
+  .link{flex:none;border:0;background:none;cursor:pointer;padding:0 2px;font-size:12px;line-height:18px}
+  .zoom{color:#555}
+  #pageEmpty{padding:14px 2px;color:#444}
+  #pageEmpty p{margin:0 0 8px}
+  #newPageTask{padding:6px 12px;cursor:pointer;background:var(--accent);color:#fff;border:0;border-radius:3px}
+  #menu .mhead{padding:4px 12px 2px;font-size:11px;color:var(--muted)}
+  #tplBtn{font-weight:600}
+  #pageTpl{padding:6px 12px;cursor:pointer;border:1px solid var(--accent);color:var(--accent);background:#fff;border-radius:3px;margin-left:6px}
+  #tplDialog{border:1px solid #ccc;border-radius:6px;padding:14px;width:min(460px,92vw);box-shadow:0 8px 30px rgba(0,0,0,.25)}
+  #tplDialog h3{margin:0 0 4px;font-size:15px}
+  #tplDialog .hint{margin:0 0 10px}
+  #tplList{max-height:50vh;overflow:auto;border:1px solid var(--line);border-radius:4px}
+  #tplList li{display:flex;align-items:center;gap:6px;padding:6px 8px;border-bottom:1px solid var(--line)}
+  #tplList li:last-child{border-bottom:0}
+  .tplName{flex:1;word-break:break-word}
+  .tplInfo{color:var(--muted);font-size:11px}
+  #tplList button,#tplDialog footer button{font-size:12px;padding:3px 8px;cursor:pointer;border:1px solid #bbb;background:#f3f3f3;border-radius:3px}
+  #tplDialog footer{display:flex;gap:6px;margin-top:10px}
+  #tplDialog footer .grow{flex:1}
+  .nabox{flex:none;border:0;background:none;padding:0;width:15px;color:#8a8a8a;cursor:pointer;font-size:14px;line-height:18px}
+  .condbtns{flex:none;display:inline-flex;gap:3px}
+  .condbtns button{font-size:11px;line-height:15px;padding:1px 6px;border-radius:3px;cursor:pointer;border:1px solid}
+  .cyes{background:#eaf6ee;border-color:#7cbf8e;color:#1f6b33}
+  .cno{background:#f3f3f3;border-color:#bbb;color:#555}
+  .tag{flex:none;font-size:10.5px;line-height:15px;margin-top:1px;padding:0 5px;border-radius:8px;border:0}
+  .tag.na{background:#ececec;color:#666}
+  .tag.cond{background:#fff4d6;color:#8a6100}
+  .tag.yes{background:#eaf6ee;color:#1f6b33;cursor:pointer}
+  li.na>.row>.title,#focusHead h2.na{color:#999;font-style:italic}
+  li.under-na>.row{opacity:.55}
+  .count.finished{color:#2a9d4b}
+  .natoggle{color:#777;font-size:13px}
+  .tchip{flex:none;font:11px/16px system-ui,sans-serif;padding:0 6px;margin-top:1px;border-radius:8px;border:0;background:#e6f0fa;color:#0f548c;cursor:pointer;white-space:nowrap;font-variant-numeric:tabular-nums}
+  .tchip.overdue{background:#fde3e3;color:#b71c1c;font-weight:600}
+  .tchip.ask{background:#fff4d6;color:#8a6100;font-weight:600}
+  .tchip.plan{background:#f1f1f1;color:#777;font-weight:400}
+  .tim{color:#0f548c;font-size:13px}
+  #tabNext.hot{color:#b71c1c}
+  #tabNext.hot.on{border-bottom-color:#b71c1c}
+  #nextList .nrow{display:flex;align-items:flex-start;gap:8px;padding:7px 2px;border-bottom:1px solid var(--line)}
+  #nextList .nrow.overdue{background:#fff6f6}
+  .nmain{flex:1;min-width:0}
+  .ntitle{border:0;background:none;padding:0;font:inherit;text-align:left;cursor:pointer;color:#222;word-break:break-word}
+  .ntitle:hover{color:var(--accent);text-decoration:underline}
+  .npath{color:var(--muted);font-size:11px;margin-top:1px;word-break:break-word}
+  .nbtns{flex:none;display:flex;gap:3px}
+  .nbtns button{font-size:11.5px;padding:1px 6px;cursor:pointer;border:1px solid #ccc;background:#f6f6f6;border-radius:3px}
+  .nextfoot{margin-top:10px}
+  .nextfoot button{font-size:12px;padding:3px 8px;cursor:pointer;border:1px solid #bbb;background:#f3f3f3;border-radius:3px}
+  #planDialog,#setDialog{border:1px solid #ccc;border-radius:6px;padding:14px;width:min(440px,92vw);box-shadow:0 8px 30px rgba(0,0,0,.25)}
+  #planDialog h3,#setDialog h3{margin:0 0 4px;font-size:15px}
+  .frow{display:flex;align-items:center;gap:8px;margin:8px 0}
+  .frow input[type=text]{flex:1;padding:4px 6px;font:inherit;border:1px solid #bbb;border-radius:3px}
+  #setRemind{flex:0 0 60px!important}
+  #planDialog fieldset{border:1px solid var(--line);border-radius:4px;margin:8px 0;padding:6px 10px}
+  #planDialog fieldset label{display:block;margin:4px 0}
+  #planDialog footer,#setDialog footer{display:flex;gap:6px;margin-top:10px}
+  #planDialog footer .grow,#setDialog footer .grow{flex:1}
+  #planDialog footer button,#setDialog footer button{font-size:12px;padding:4px 10px;cursor:pointer;border:1px solid #bbb;background:#f3f3f3;border-radius:3px}
+  #planDialog footer .primary,#setDialog footer .primary{background:var(--accent);color:#fff;border-color:var(--accent)}
   [hidden]{display:none!important}
 </style></head>
 <body>
   <header>
     <h1>Tasks</h1>
+    <button id="tplBtn" title="Add a ready-made checklist, or save a task as one">Templates ▾</button>
+    <button id="helpBtn" title="Show mouse and keyboard help">?</button>
     <button id="openTab" title="Open Tasks in a full browser tab">Open in tab ↗</button>
   </header>
+  <nav id="tabs">
+    <button id="tabPage">This page</button>
+    <button id="tabAll" class="on">All</button>
+    <button id="tabNext">Up next</button>
+  </nav>
+  <div id="crumbs" hidden></div>
+  <div id="focusHead" hidden></div>
+  <div id="pageEmpty" hidden>
+    <p id="pageEmptyText"></p>
+    <button id="newPageTask">New task for this page</button><button id="pageTpl">From a template ▾</button>
+    <p class="hint">Or connect an existing task: in All, right-click it → Connect to this page.</p>
+  </div>
   <div id="add">
     <input id="newTitle" type="text" placeholder="Add a task and press Enter" autocomplete="off">
     <button id="addBtn">Add</button>
   </div>
-  <ul id="open"></ul>
-  <div id="doneHead" hidden></div>
-  <ul id="done"></ul>
-  <div class="hint">Double-click a task to rename it. Shortcut to open this panel: <span id="keys">not set</span> (change it at chrome://extensions/shortcuts).</div>
+  <div id="upnext" hidden>
+    <ul id="nextList"></ul>
+    <div class="nextfoot"><button id="setBtn" title="Quick timer lengths, snooze length, reminders">Timer settings…</button></div>
+  </div>
+  <div id="lists">
+    <ul id="open"></ul>
+    <div id="doneHead" hidden></div>
+    <ul id="done"></ul>
+  </div>
+  <div class="hint">Right-click a task for all actions. Drag ⋮⋮ to move a task; drop it on the middle of another task to put it inside. Shortcut to open this panel: <span id="keys">not set</span> (change it at chrome://extensions/shortcuts).</div>
+  <div id="help" hidden>
+    <b>Focus:</b> ⤢ (or <kbd>Alt+→</kbd>) shows just that task and its sub-tasks; the path at the top or ← (<kbd>Alt+←</kbd>) goes back up.<br>
+    <b>Pages:</b> right-click a task → Connect to this page. When you open that page, the side panel switches to <b>This page</b> and shows that task; 🔗 opens the page.<br>
+    <b>N/A:</b> ⊘ (or <kbd>Shift+Space</kbd>) marks a task as not needed without deleting it: it isn't counted, and its sub-tasks fold away. <b>Conditions:</b> right-click → Make it a condition; it then shows <b>✓ Yes</b> (its steps apply) and <b>N/A</b> (skip the whole branch). Saved in templates too.<br>
+    <b>Timers:</b> ⏱ on a task starts one (quick lengths, any length, or a time like 3:30 pm); it counts down on the row. When it's due you get a notification with Done / Snooze, and <b>Up next</b> lists overdue timers first. Plan a timer (⏱ → Plan a timer) to have it start by itself when the task above is done or N/A - saved with templates.<br>
+    <b>Templates:</b> right-click a task → Save as template saves it with all its sub-tasks. Templates ▾ adds one (inside the focused task, as this page's task, or at the top); right-click → Add a template inside puts one under a task.<br>
+    <b>Mouse:</b> <b>+</b> adds a sub-task, <b>×</b> removes, ▸/▾ shows or hides sub-tasks, double-click renames, right-click for everything else.<br>
+    <b>Keyboard</b> (click a task first): <kbd>↑</kbd><kbd>↓</kbd> move between tasks ·
+    <kbd>Enter</kbd> new task below · <kbd>Shift+Enter</kbd> new sub-task ·
+    <kbd>Tab</kbd> / <kbd>Shift+Tab</kbd> make sub-task / move out ·
+    <kbd>Alt+↑</kbd><kbd>Alt+↓</kbd> move up / down ·
+    <kbd>Space</kbd> or <kbd>Ctrl+Enter</kbd> done · <kbd>Shift+Space</kbd> N/A ·
+    <kbd>F2</kbd> rename · <kbd>Delete</kbd> remove ·
+    <kbd>←</kbd><kbd>→</kbd> hide / show sub-tasks.<br>
+    In the new-task box: <kbd>Enter</kbd> adds it and starts the next one, <kbd>Tab</kbd> / <kbd>Shift+Tab</kbd> changes its level, <kbd>Esc</kbd> closes it.
+  </div>
+  <div id="menu" hidden></div>
+  <dialog id="planDialog">
+    <h3 id="planTitle">Planned timer</h3>
+    <p class="hint">A planned timer starts by itself (or when you start it) and is saved with templates.</p>
+    <label class="frow">Length <input id="planLen" type="text" placeholder="like 5, 30s, 5m, 1h 30" autocomplete="off"></label>
+    <label class="frow"><input id="planAsk" type="checkbox"> Ask how long when it starts (e.g. an ETA)</label>
+    <label class="frow" id="planQRow">Question <input id="planQ" type="text" placeholder="When is the provider's ETA?" autocomplete="off"></label>
+    <fieldset>
+      <legend>Starts</legend>
+      <label><input type="radio" name="planStart" value="afterPrevious"> when the task above is done or N/A</label>
+      <label><input type="radio" name="planStart" value="manual"> when I start it (⏱ → Start its planned timer)</label>
+      <label><input type="radio" name="planStart" value="now"> as soon as it's added from a template</label>
+    </fieldset>
+    <footer><button id="planRemove">Remove plan</button><span class="grow"></span><button id="planCancel">Cancel</button><button id="planSave" class="primary">Save</button></footer>
+  </dialog>
+  <dialog id="setDialog">
+    <h3>Timer settings</h3>
+    <label class="frow">Quick timers <input id="setQuick" type="text" placeholder="2, 5, 10, 15, 30"></label>
+    <p class="hint">Lengths in the ⏱ menu. Plain numbers are minutes; 30s and 1h also work.</p>
+    <label class="frow">Snooze <input id="setSnooze" type="text" placeholder="5"></label>
+    <label class="frow">Remind again every <input id="setRemind" type="text" placeholder="5"> min</label>
+    <p class="hint">While a timer is overdue its alert comes back this often (0 = only once).</p>
+    <footer><span class="grow"></span><button id="setCancel">Cancel</button><button id="setSave" class="primary">Save</button></footer>
+  </dialog>
+  <dialog id="tplDialog">
+    <h3>Templates</h3>
+    <p class="hint">To make one: build the checklist as a task with sub-tasks, then right-click it → Save as template. Saving again with the same name replaces it.</p>
+    <ul id="tplList"></ul>
+    <footer>
+      <button id="tplImport" title="Add templates from a .json file (also the Caption Companion's task-templates.json)">Import file…</button>
+      <button id="tplExport" title="Save all templates to a .json file, e.g. to share with a coworker">Export file</button>
+      <span class="grow"></span>
+      <button id="tplClose">Close</button>
+    </footer>
+    <input id="tplFile" type="file" accept=".json,application/json" hidden>
+  </dialog>
   <div id="undo" hidden><span></span><button>Undo</button></div>
   <script src="tasks-store.js"></script>
+  <script src="templates-store.js"></script>
+  <script src="timers.js"></script>
   <script src="tasks.js"></script>
 </body></html>

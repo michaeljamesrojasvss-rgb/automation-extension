@@ -1,110 +1,1034 @@
 // Tasks page: the same page runs in the side panel and in a full tab (?view=tab).
 // All changes go through TaskStore.mutate; every open view redraws from storage changes.
+// Tasks nest without limit. Every action has a mouse way (buttons, drag and drop, right-click)
+// and a keyboard way (on a selected row, see the ? help).
+//
+// Views:
+//   All        every task; you can focus on one task (its sub-tasks only, with a path back up).
+//   This page  side panel only: follows the browser tab. When the tab's address is connected to a
+//              task, the panel switches to This page, focused on that task; otherwise it shows All.
+//   Up next    every timer: waiting for a length, overdue, then soonest first (see timers.js).
+//   In a full tab the focused task is in the address (#id), so Back/Forward and bookmarks work.
 (() => {
   const $ = id => document.getElementById(id);
   const OPEN_COMMAND = "open-tasks";             // must match the "commands" key in manifest.json
   const UNDO_MS = 6000;
   const inTab = new URLSearchParams(location.search).get("view") === "tab";
   let showDone = true;
+  let doc = TaskStore.newDoc();                  // the last copy drawn
   let editingId = "";                            // don't redraw under the user while they rename
   let pendingDoc = null;
+  let composer = null;                           // inline "new task" box: { mode: "after" | "child", anchorId }
+  let focusId = "";                              // the selected row, kept across redraws
+  let dragId = "";
   let undoTimer = 0;
 
-  if (inTab) { document.body.classList.add("tab"); $("openTab").hidden = true; }
+  let mode = "all";                              // "all" | "page"
+  let allZoom = inTab ? decodeURIComponent(location.hash.slice(1)) : "";   // focused task in All ("" = everything)
+  let pageZoom = "";                             // focused task in This page (the connected task or one under it)
+  let page = { url: "", title: "" };             // the browser tab the side panel follows
+  let pageNodeId = "";                           // the task connected to that page
+  let winId = null;
 
-  function row(n) {
-    const li = document.createElement("li");
-    li.dataset.id = n.id;
-    if (n.done) li.classList.add("done");
-    const cb = document.createElement("input");
-    cb.type = "checkbox"; cb.checked = n.done; cb.title = n.done ? "Mark as not done" : "Mark as done";
-    cb.onchange = () => TaskStore.mutate(doc => TaskStore.setDone(doc, n.id, cb.checked));
-    const title = document.createElement("span");
-    title.className = "title"; title.textContent = n.title;
-    title.ondblclick = () => startEdit(title, n);
-    const del = document.createElement("button");
-    del.className = "del"; del.textContent = "×"; del.title = "Remove task";
+  if (inTab) { document.body.classList.add("tab"); $("openTab").hidden = true; $("tabPage").hidden = true; }
+  let settings = TaskTimers.normSettings();
+  let goPending = null;                          // { id, until }: show this task once the page switch settles
+
+  const el = (tag, cls, text) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  };
+  const rowOf = id => document.querySelector(`.row[data-id="${CSS.escape(id)}"]`);
+  const visibleRows = () => [...document.querySelectorAll("#lists .row")].filter(r => r.offsetParent);
+  const save = fn => TaskStore.mutate(fn);
+  const zoomId = () => mode === "page" ? pageZoom : mode === "all" ? allZoom : "";
+  const pageIsWeb = () => !!TaskStore.cleanUrl(page.url);
+
+  // ---------------- views and focus ----------------
+  // Keeps the view state valid after the tasks or the page changed.
+  function reconcile() {
+    const linked = page.url ? TaskStore.findByUrl(doc, page.url) : null;
+    const id = linked ? linked.id : "";
+    if (id !== pageNodeId) {                     // the page got (dis)connected, or another task took it
+      pageNodeId = id;
+      if (id) { if (mode !== "next") mode = "page"; pageZoom = id; } else if (mode === "page") mode = "all";
+    }
+    if (pageZoom && (!pageNodeId || !TaskStore.isInside(doc, pageNodeId, pageZoom))) pageZoom = pageNodeId;
+    if (allZoom && !TaskStore.find(doc, allZoom)) setAllZoom("");
+  }
+
+  function setAllZoom(id, push) {
+    allZoom = id;
+    if (!inTab) return;
+    const want = id ? "#" + encodeURIComponent(id) : "";
+    if (location.hash !== want) history[push ? "pushState" : "replaceState"](null, "", location.pathname + location.search + want);
+  }
+
+  // Focus the view on a task ("" = back to everything), selecting selectId (or the first row).
+  function zoomTo(id, selectId = "") {
+    if (mode === "page" && id && pageNodeId && TaskStore.isInside(doc, pageNodeId, id)) pageZoom = id;
+    else { mode = "all"; setAllZoom(id, true); }
+    focusId = selectId;
+    composer = null;
+    redraw();
+    const r = (selectId && rowOf(selectId)) || visibleRows()[0];
+    (r || $("newTitle")).focus();
+  }
+
+  // One level up from the focused task (out of the page's task goes to All).
+  function zoomOut() {
+    const z = zoomId();
+    if (!z) return;
+    const p = TaskStore.parentOf(doc, z);
+    if (mode === "page" && z === pageNodeId) mode = "all";
+    zoomTo(p ? p.id : "", z);
+  }
+  const focusSelected = () => { const r = focusId && rowOf(focusId); if (r) r.focus(); };
+
+  function setMode(m) {
+    mode = m;
+    if (m === "page") pageZoom = pageNodeId;
+    focusId = ""; composer = null;
+    redraw();
+  }
+
+  // ---------------- the page the side panel follows ----------------
+  async function refreshPage() {
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, windowId: winId });
+      setPage(tab);
+    } catch { /* window closing */ }
+  }
+  function setPage(tab) {
+    const url = (tab && tab.url) || "", title = (tab && tab.title) || "";
+    if (url === page.url && title === page.title) return;
+    const moved = !TaskStore.sameUrl(url, page.url) || !TaskStore.cleanUrl(url);
+    page = { url, title };
+    if (moved) {                                 // a different page: its task, or All
+      pageNodeId = "";
+      const linked = TaskStore.findByUrl(doc, url);
+      if (linked) { pageNodeId = linked.id; if (mode !== "next") mode = "page"; pageZoom = linked.id; }
+      else if (mode === "page") mode = "all";
+      if (goPending && Date.now() < goPending.until) { const id = goPending.id; setTimeout(() => goToTask(id), 0); }
+      composer = null;
+    }
+    redraw();
+  }
+  async function watchPage() {
+    if (inTab) return;
+    winId = (await chrome.windows.getCurrent()).id;
+    chrome.tabs.onActivated.addListener(info => { if (info.windowId === winId) refreshPage(); });
+    chrome.tabs.onUpdated.addListener((id, change, tab) => {
+      if (tab.active && tab.windowId === winId && (change.url || change.title)) setPage(tab);
+    });
+    await refreshPage();
+  }
+
+  // Shows a connected page: switches to its tab if it is open, else opens it.
+  async function openUrl(url) {
+    const tabs = await chrome.tabs.query({});
+    const t = tabs.find(x => TaskStore.sameUrl(x.url, url));
+    if (t) { chrome.tabs.update(t.id, { active: true }); chrome.windows.update(t.windowId, { focused: true }); }
+    else chrome.tabs.create({ url });
+  }
+
+  // ---------------- drawing ----------------
+  // The tick box, or ⊘ for an N/A task, or Yes / N/A buttons for an unanswered condition.
+  function stateControl(n) {
+    if (n.cancelled) {
+      const b = el("button", "nabox", "⊘");
+      b.tabIndex = -1; b.title = "N/A (not needed). Click to open it again (Shift+Space)";
+      b.onclick = () => toggleNA(n);
+      return b;
+    }
+    if (n.condition && !n.answer) {
+      const wrap = el("span", "condbtns");
+      const yes = el("button", "cyes", "✓ Yes");
+      yes.tabIndex = -1; yes.title = "Yes, this applies: show its steps (Space)";
+      yes.onclick = () => act(n, d => TaskStore.answer(d, n.id, "yes"));
+      const no = el("button", "cno", "N/A");
+      no.tabIndex = -1; no.title = "Doesn't apply: mark it and its steps N/A (Shift+Space)";
+      no.onclick = () => toggleNA(n);
+      wrap.append(yes, no);
+      return wrap;
+    }
+    const cb = el("input");
+    cb.type = "checkbox"; cb.checked = n.done; cb.tabIndex = -1;
+    cb.title = n.done ? "Mark as not done" : "Mark as done";
+    cb.onchange = () => act(n, d => TaskTimers.setDone(d, n.id, cb.checked));
+    return cb;
+  }
+
+  // Small tags after the title: N/A, and for conditions "if" / "Yes".
+  function tags(n) {
+    const out = [];
+    if (n.condition) {
+      if (n.answer) {
+        const t = el("button", "tag yes", "Yes ↺");
+        t.tabIndex = -1; t.title = "Answered Yes. Click to undo the answer";
+        t.onclick = () => act(n, d => TaskStore.answer(d, n.id, ""));
+        out.push(t);
+      } else out.push(Object.assign(el("span", "tag cond", "if"), { title: "A condition: answer Yes or N/A" }));
+    }
+    if (n.cancelled) out.push(el("span", "tag na", "N/A"));
+    return out;
+  }
+
+  // N/A on or off, with Undo.
+  async function toggleNA(n) {
+    const before = TaskStore.stateOf(doc, n.id);
+    focusId = n.id;
+    handleAsk(await save(d => TaskTimers.setCancelled(d, n.id, !n.cancelled)));
+    if (!n.cancelled) toast(`"${n.title}" marked N/A`, () => save(d => TaskStore.restoreState(d, n.id, before)));
+  }
+
+  function nodeEl(n, underNA = false) {
+    const li = el("li", "node" + (n.done ? " done" : "") + (n.cancelled ? " na" : "") + (underNA ? " under-na" : ""));
+    const row = el("div", "row");
+    row.dataset.id = n.id;
+    row.tabIndex = 0;
+
+    const handle = el("span", "handle", "⋮⋮");
+    handle.title = "Drag to move. Drop on the middle of a task to put it inside.";
+    handle.draggable = true;
+    handle.ondragstart = e => startDrag(e, n, row);
+    handle.ondragend = endDrag;
+
+    const kids = n.children.length;
+    const tog = el("button", "tog", kids ? (n.collapsed ? "▸" : "▾") : "");
+    tog.tabIndex = -1;
+    if (kids) { tog.title = n.collapsed ? "Show sub-tasks" : "Hide sub-tasks"; tog.onclick = () => toggleCollapsed(n); }
+    else tog.disabled = true;
+
+    const title = el("span", "title", n.title);
+    title.ondblclick = () => startEdit(n, title);
+
+    const parts = [handle, tog, stateControl(n), title, ...tags(n), ...timerChip(n)];
+    const url = TaskStore.urlOf(n);
+    if (url) {
+      const link = el("button", "link", "🔗");
+      link.tabIndex = -1; link.title = "Connected to " + url + "\nClick to open it";
+      link.onclick = () => openUrl(url);
+      parts.push(link);
+    }
+    const c = TaskStore.childCount(n);
+    const need = c.total - c.na;
+    const count = el("span", "count" + (kids && c.done === need ? " finished" : ""), kids ? `${c.done}/${need}` + (c.na ? ` · ${c.na} N/A` : "") : "");
+    if (kids) count.title = `${c.done} of ${need} sub-tasks done` + (c.na ? `, ${c.na} N/A (not counted)` : "");
+
+    const zoom = el("button", "act zoom", "⤢");
+    zoom.tabIndex = -1; zoom.title = "Focus on this task (Alt+→)";
+    zoom.onclick = () => zoomTo(n.id);
+    const na = el("button", "act natoggle", "⊘");
+    na.tabIndex = -1; na.title = n.cancelled ? "Open it again (Shift+Space)" : "Mark as N/A - not needed (Shift+Space)";
+    na.onclick = () => toggleNA(n);
+    const add = el("button", "act addsub", "+");
+    add.tabIndex = -1; add.title = "Add a sub-task (Shift+Enter)";
+    add.onclick = () => openComposer("child", n.id);
+    const tim = el("button", "act tim", "⏱");
+    tim.tabIndex = -1; tim.title = "Timer: start one, plan one, or stop it";
+    tim.onclick = () => { const r = tim.getBoundingClientRect(); showTimerMenu(r.left, r.bottom + 2, n); };
+    const del = el("button", "act del", "×");
+    del.tabIndex = -1; del.title = "Remove task (Delete)";
     del.onclick = () => remove(n.id);
-    li.append(cb, title, del);
+
+    row.append(...parts, count, zoom, tim, na, add, del);
+    row.onfocus = () => { focusId = n.id; };
+    row.onkeydown = e => rowKey(e, n);
+    row.oncontextmenu = e => { e.preventDefault(); row.focus(); showMenu(e.clientX, e.clientY, n); };
+    row.ondragover = e => dragOver(e, n, row);
+    row.ondragleave = () => row.classList.remove("drop-before", "drop-after", "drop-inside");
+    row.ondrop = e => drop(e, n, row);
+    li.append(row);
+
+    const showKids = kids && !n.collapsed;
+    const composeHere = composer && composer.mode === "child" && composer.anchorId === n.id;
+    if (showKids || composeHere) {
+      const ul = el("ul", "kids");
+      if (showKids) n.children.forEach(k => appendNode(ul, k, underNA || n.cancelled));
+      if (composeHere) ul.append(composerEl());
+      li.append(ul);
+    }
     return li;
   }
 
-  function render(doc) {
-    if (editingId) { pendingDoc = doc; return; }
-    const { open, done } = TaskStore.split(doc);
-    const ulOpen = $("open"), ulDone = $("done");
-    ulOpen.replaceChildren(...open.map(row));
-    if (!open.length) {
-      const li = document.createElement("li"); li.className = "empty";
-      li.textContent = done.length ? "All done." : "No tasks yet.";
-      ulOpen.append(li);
-    }
-    $("doneHead").hidden = !done.length;
-    $("doneHead").textContent = `${showDone ? "▾" : "▸"} Completed (${done.length})`;
-    ulDone.hidden = !showDone;
-    ulDone.replaceChildren(...done.map(row));
+  function appendNode(ul, n, underNA = false) {
+    ul.append(nodeEl(n, underNA));
+    if (composer && composer.mode === "after" && composer.anchorId === n.id) ul.append(composerEl());
   }
 
-  async function add() {
+  function drawTabs() {
+    const items = TaskTimers.list(doc), hot = items.filter(i => i.state !== "running").length;
+    $("tabNext").textContent = "Up next" + (items.length ? ` (${items.length})` : "");
+    $("tabNext").classList.toggle("hot", hot > 0);
+    $("tabNext").title = hot ? `${hot} timer${hot > 1 ? "s" : ""} need attention` : "Every running timer, soonest first";
+    $("tabNext").classList.toggle("on", mode === "next");
+    $("tabAll").classList.toggle("on", mode === "all");
+    if (inTab) return;
+    $("tabPage").classList.toggle("on", mode === "page");
+    $("tabPage").classList.toggle("linked", !!pageNodeId);
+    $("tabPage").title = pageNodeId ? "Tasks for this page: " + page.title : "This page isn't connected to a task";
+  }
+
+  // The path back up and the focused task's own line.
+  function drawFocus(z) {
+    const crumbs = $("crumbs"), head = $("focusHead");
+    if (!z) { crumbs.hidden = head.hidden = true; return; }
+    const path = TaskStore.pathTo(doc, z.id);
+    crumbs.replaceChildren();
+    const crumb = (label, fn, tip) => {
+      const a = el("button", "crumb", label);
+      a.onclick = fn; if (tip) a.title = tip;
+      crumbs.append(a, el("span", "sep", "›"));
+    };
+    crumb(mode === "page" ? "All tasks" : "All", () => { mode = "all"; zoomTo(""); }, "Show all tasks");
+    path.slice(0, -1).forEach(p => crumb(p.title, () => zoomTo(p.id)));
+    crumbs.lastChild.remove();
+    crumbs.hidden = false;
+
+    head.replaceChildren();
+    const back = el("button", "back", "←");
+    back.title = "Up one level (Alt+←)"; back.onclick = zoomOut;
+    const t = el("h2", z.done ? "done" : z.cancelled ? "na" : "", z.title);
+    t.title = "Double-click to rename. Right-click for more.";
+    t.ondblclick = () => startEdit(z, t);
+    head.append(back, stateControl(z), t, ...tags(z));
+    const url = TaskStore.urlOf(z);
+    if (url) {
+      const link = el("button", "link", "🔗");
+      link.title = "Connected to " + url + "\nClick to open it"; link.onclick = () => openUrl(url);
+      head.append(link);
+    }
+    head.oncontextmenu = e => { e.preventDefault(); showMenu(e.clientX, e.clientY, z, true); };
+    head.hidden = false;
+  }
+
+  function render(d) {
+    if (editingId) { pendingDoc = d; return; }
+    doc = d;
+    reconcile();
+    if (composer && !TaskStore.find(doc, composer.anchorId)) composer = null;
+    // keep what is typed in the new-task box and where the keyboard was
+    const oldBox = document.querySelector(".composer input");
+    const typed = oldBox ? oldBox.value : "";
+    const boxFocused = oldBox && document.activeElement === oldBox;
+    const rowFocused = !!(document.activeElement && document.activeElement.closest && document.activeElement.closest(".row"));
+
+    drawTabs();
+    const next = mode === "next";
+    $("upnext").hidden = !next;
+    $("lists").hidden = next;
+    if (next) {
+      ["crumbs", "focusHead", "pageEmpty", "add"].forEach(id => { $(id).hidden = true; });
+      drawUpNext();
+      return;
+    }
+    const z = zoomId() ? TaskStore.find(doc, zoomId()) : null;
+    const node = z && z.node;
+    const pageEmpty = mode === "page" && !node;
+    drawFocus(node);
+    $("pageEmpty").hidden = !pageEmpty;
+    if (pageEmpty) {
+      $("pageEmptyText").textContent = pageIsWeb()
+        ? `"${page.title || page.url}" isn't connected to a task yet.`
+        : "Tasks can only be connected to web pages. Open one in this window.";
+      $("newPageTask").hidden = !pageIsWeb();
+    }
+    $("add").hidden = pageEmpty && !pageIsWeb();
+    $("newTitle").placeholder = node ? `Add a sub-task to "${node.title}"` : pageEmpty ? "Or type a name for this page's task and press Enter" : "Add a task and press Enter";
+
+    const ulOpen = $("open"), ulDone = $("done");
+    ulOpen.replaceChildren(); ulDone.replaceChildren();
+    if (node) {
+      // focused: its sub-tasks in their own order, done ones in place
+      const underNA = TaskStore.pathTo(doc, node.id).some(p => p.cancelled);
+      node.children.forEach(n => appendNode(ulOpen, n, underNA));
+      if (!node.children.length && !composer) ulOpen.append(el("li", "empty", "No sub-tasks yet."));
+      $("doneHead").hidden = ulDone.hidden = true;
+    } else if (pageEmpty) {
+      $("doneHead").hidden = ulDone.hidden = true;
+    } else {
+      const { open, done } = TaskStore.split(doc);
+      open.forEach(n => appendNode(ulOpen, n));
+      if (!open.length) ulOpen.append(el("li", "empty", done.length ? "All done." : "No tasks yet."));
+      $("doneHead").hidden = !done.length;
+      $("doneHead").textContent = `${showDone ? "▾" : "▸"} Closed - done or N/A (${done.length})`;
+      ulDone.hidden = !showDone;
+      done.forEach(n => appendNode(ulDone, n));
+    }
+
+    const box = document.querySelector(".composer input");
+    if (box) { box.value = typed; if (boxFocused || composer.focus) { box.focus(); composer.focus = false; } }
+    else if (rowFocused && focusId) focusSelected();
+  }
+  const redraw = () => render(doc);
+
+  // ---------------- new-task box (inline, below a task or inside it) ----------------
+  function composerEl() {
+    const li = el("li", "composer");
+    const input = el("input");
+    input.type = "text"; input.autocomplete = "off";
+    input.placeholder = composer.mode === "child" ? "New sub-task…" : "New task…";
+    input.title = "Enter: add (and start the next one) · Tab: make it a sub-task · Shift+Tab: move it out · Esc: close";
+    input.onkeydown = composerKey;
+    input.onblur = () => setTimeout(() => {
+      // clicked elsewhere with nothing typed: close it
+      const box = document.querySelector(".composer input");
+      if (box && document.activeElement !== box && !box.value.trim()) { composer = null; redraw(); }
+    }, 0);
+    const ok = el("button", "", "Add");
+    ok.onmousedown = e => e.preventDefault();
+    ok.onclick = () => commitComposer(input.value);
+    li.append(input, ok);
+    return li;
+  }
+
+  function openComposer(mode, anchorId) {
+    composer = { mode, anchorId, focus: true };
+    if (mode === "child") {
+      const f = TaskStore.find(doc, anchorId);
+      if (f && f.node.collapsed) { save(d => TaskStore.setCollapsed(d, anchorId, false)); return; }
+    }
+    redraw();
+  }
+
+  function closeComposer() {
+    const back = composer && composer.anchorId;
+    composer = null;
+    redraw();
+    const r = back && rowOf(back);
+    if (r) r.focus();
+  }
+
+  async function commitComposer(text) {
+    if (!composer) return;
+    if (!text.trim()) { closeComposer(); return; }
+    const { mode, anchorId } = composer;
+    const id = TaskStore.newNode("x").id;
+    const box = document.querySelector(".composer input");
+    if (box) box.value = "";
+    composer = { mode: "after", anchorId: id, focus: true };   // the next one goes right below the new task
+    const added = await save(d => mode === "child" ? TaskStore.addChild(d, anchorId, text, undefined, id) : TaskStore.addAfter(d, anchorId, text, undefined, id));
+    if (!added) { composer = null; redraw(); }
+  }
+
+  function composerKey(e) {
+    if (e.key === "Enter") { e.preventDefault(); commitComposer(e.target.value); }
+    else if (e.key === "Escape") { e.preventDefault(); closeComposer(); }
+    else if (e.key === "Tab") {
+      e.preventDefault();
+      const { mode, anchorId } = composer;
+      if (!e.shiftKey && mode === "after") composer = { mode: "child", anchorId, focus: true };
+      else if (e.shiftKey && mode === "child") composer = { mode: "after", anchorId, focus: true };
+      else if (e.shiftKey && mode === "after") {
+        const p = TaskStore.parentOf(doc, anchorId);
+        if (!p || p.id === zoomId()) return;       // can't leave the focused task
+        composer = { mode: "after", anchorId: p.id, focus: true };
+      } else return;
+      if (composer.mode === "child") { openComposer("child", anchorId); return; }
+      redraw();
+    }
+  }
+
+  // ---------------- actions ----------------
+  // The box at the top: adds to the focused task, or a new page task, or a new top-level task.
+  async function addTop() {
     const input = $("newTitle"), title = input.value;
     if (!title.trim()) return;
     input.value = "";
-    await TaskStore.mutate(doc => TaskStore.addTask(doc, title));
+    const z = zoomId();
+    if (z && TaskStore.find(doc, z)) await save(d => TaskStore.addChild(d, z, title));
+    else if (mode === "page" && pageIsWeb()) await save(d => TaskStore.addPageTask(d, page.url, title));
+    else await save(d => TaskStore.addTask(d, title));
     input.focus();
   }
 
-  function startEdit(el, n) {
-    editingId = n.id;
-    el.contentEditable = "true";
-    el.focus();
-    document.getSelection().selectAllChildren(el);
-    let cancelled = false;
-    const finish = async () => {
-      el.contentEditable = "false";
-      el.onblur = el.onkeydown = null;
-      const text = el.textContent;
-      editingId = "";
-      if (!cancelled && text.trim() && text.trim() !== n.title) await TaskStore.mutate(doc => TaskStore.setTitle(doc, n.id, text));
-      else el.textContent = n.title;
-      if (pendingDoc) { const d = pendingDoc; pendingDoc = null; render(d); }
-    };
-    el.onblur = finish;
-    el.onkeydown = e => {
-      if (e.key === "Enter") { e.preventDefault(); el.blur(); }
-      if (e.key === "Escape") { cancelled = true; el.blur(); }
-    };
+  const newPageTask = () => save(d => TaskStore.addPageTask(d, page.url, page.title));
+  const connect = (n, url, label) => act(n, d => TaskStore.setPageLink(d, n.id, url, label));
+
+  function connectToAddress(n) {
+    const url = prompt("Connect this task to which page? Paste its address:", TaskStore.urlOf(n) || (pageIsWeb() ? page.url : "https://"));
+    if (url === null) return;
+    if (!TaskStore.cleanUrl(url)) { alert("That isn't a web address (it should start with https://)."); return; }
+    connect(n, url, "");
   }
 
-  async function remove(id) {
-    const removed = await TaskStore.mutate(doc => TaskStore.removeTask(doc, id));
-    if (!removed) return;
-    const bar = $("undo");
-    bar.querySelector("span").textContent = `Removed "${removed.node.title}"`;
-    bar.querySelector("button").onclick = async () => {
-      bar.hidden = true; clearTimeout(undoTimer);
-      await TaskStore.mutate(doc => TaskStore.restore(doc, removed));
+  const toggleCollapsed = n => save(d => TaskStore.setCollapsed(d, n.id, !n.collapsed));
+  const act = (n, fn) => { focusId = n.id; return save(fn).then(r => { handleAsk(r); return r; }); };
+
+  function startEdit(n, t) {
+    if (!t) return;
+    editingId = n.id;
+    t.contentEditable = "true";
+    t.focus();
+    document.getSelection().selectAllChildren(t);
+    let cancelled = false;
+    const finish = async () => {
+      t.contentEditable = "false";
+      t.onblur = t.onkeydown = null;
+      const text = t.textContent;
+      editingId = "";
+      focusId = n.id;
+      if (!cancelled && text.trim() && text.trim() !== n.title) await save(d => TaskStore.setTitle(d, n.id, text));
+      else t.textContent = n.title;
+      if (pendingDoc) { const d = pendingDoc; pendingDoc = null; render(d); }
+      focusSelected();
     };
+    t.onblur = finish;
+    t.onkeydown = e => {
+      e.stopPropagation();
+      if (e.key === "Enter") { e.preventDefault(); t.blur(); }
+      if (e.key === "Escape") { cancelled = true; t.blur(); }
+    };
+  }
+  const renameRow = n => startEdit(n, rowOf(n.id) && rowOf(n.id).querySelector(".title"));
+
+  // A short message at the bottom, with an Undo button when undo is given.
+  function toast(text, undo) {
+    const bar = $("undo"), btn = bar.querySelector("button");
+    bar.querySelector("span").textContent = text;
+    btn.hidden = !undo;
+    btn.onclick = () => { bar.hidden = true; clearTimeout(undoTimer); if (undo) undo(); };
     bar.hidden = false;
     clearTimeout(undoTimer);
     undoTimer = setTimeout(() => { bar.hidden = true; }, UNDO_MS);
   }
 
+  async function remove(id) {
+    // keep the keyboard on a neighbour
+    const rows = visibleRows(), i = rows.findIndex(r => r.dataset.id === id);
+    const next = rows[i + 1] && !TaskStore.isInside(doc, id, rows[i + 1].dataset.id) ? rows[i + 1] : rows[i - 1];
+    focusId = next ? next.dataset.id : "";
+    const removed = await save(d => TaskStore.removeTask(d, id));
+    if (!removed) return;
+    const under = TaskStore.countUnder(removed.node);
+    toast(`Removed "${removed.node.title}"` + (under ? ` and ${under} sub-task${under > 1 ? "s" : ""}` : ""), () => {
+      focusId = removed.node.id;
+      save(d => TaskStore.restore(d, removed));
+    });
+  }
+
+  // ---------------- templates ----------------
+  let tpls = { templates: [] };
+
+  // Adds a template's checklist: inside parentId if given, else where the view is
+  // (inside the focused task / as this page's task / at the top).
+  // ---------------- timers ----------------
+  // The countdown / waiting / planned chip after a task's title.
+  function timerChip(n) {
+    const t = n.timer;
+    if (t && t.state === "running" && !TaskStore.isClosed(n)) {
+      const b = el("button", "tchip");
+      b.tabIndex = -1; b.dataset.due = t.dueAt;
+      b.title = `Timer: due at ${new Date(t.dueAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}. Click for timer options`;
+      b.onclick = () => { const r = b.getBoundingClientRect(); showTimerMenu(r.left, r.bottom + 2, n); };
+      return [b];
+    }
+    if (t && t.state === "ask" && !TaskStore.isClosed(n)) {
+      const b = el("button", "tchip ask", "⏲ how long?");
+      b.tabIndex = -1; b.title = (t.question ? t.question + " - " : "") + "click to set the timer";
+      b.onclick = () => askDuration(n.id);
+      return [b];
+    }
+    if (n.autoTimer && !TaskStore.isClosed(n)) {
+      const a = TaskTimers.normAuto(n.autoTimer);
+      if (!a) return [];
+      const b = el("button", "tchip plan", "⏲ " + (a.ask ? "ask" : TaskTimers.durLabel(a.seconds)));
+      b.tabIndex = -1; b.title = "Planned timer: " + TaskTimers.planLabel(a) + ". Click to change it";
+      b.onclick = () => openPlan(n);
+      return [b];
+    }
+    return [];
+  }
+
+  // Updates every countdown each second; Up next redraws when one becomes overdue.
+  function tickClocks() {
+    let flipped = false;
+    document.querySelectorAll("[data-due]").forEach(e => {
+      const secs = Math.round((new Date(e.dataset.due) - Date.now()) / 1000);
+      const over = secs <= 0;
+      e.textContent = over ? "⏰ " + (-secs >= 60 ? TaskTimers.durLabel(-secs) + " over" : "due") : "⏱ " + TaskTimers.clock(secs);
+      if (e.classList.contains("overdue") !== over) { e.classList.toggle("overdue", over); flipped = true; }
+    });
+    if (flipped) drawTabs();
+    if (flipped && mode === "next" && !editingId) redraw();
+  }
+
+  function handleAsk(r) {
+    if (r && Array.isArray(r.ask)) r.ask.forEach(id => askDuration(id));
+  }
+
+  // Asks how long (or until what time) and starts the timer. Cancel leaves it waiting.
+  async function askDuration(id, question) {
+    const f = TaskStore.find(doc, id);
+    if (!f) return;
+    const q = question ?? (f.node.timer && f.node.timer.question) ?? "";
+    let msg = `${q ? q + "\n\n" : ""}Timer for "${f.node.title}"\nHow long? Like 5 (minutes), 30s, 1h 30 - or a time like 3:30 pm:`;
+    for (;;) {
+      const text = prompt(msg, "");
+      if (text === null) return;
+      const secs = TaskTimers.parseDuration(text);
+      if (secs > 0) {
+        await act(f.node, d => TaskTimers.start(d, id, secs));
+        toast(`Timer ${TaskTimers.durLabel(secs)} started for "${f.node.title}"`);
+        return;
+      }
+      msg = `Couldn't read "${text}". Try again - like 5, 30s, 1h 30 or 3:30 pm:`;
+    }
+  }
+
+  function startTimer(n, secs) {
+    act(n, d => TaskTimers.start(d, n.id, secs));
+    toast(`Timer ${TaskTimers.durLabel(secs)} started for "${n.title}"`);
+  }
+
+  function showTimerMenu(x, y, n) {
+    const a = TaskTimers.normAuto(n.autoTimer), t = n.timer;
+    const quick = TaskTimers.durationList(settings.quick);
+    const items = [
+      [`Timer for "${short(n.title)}":`, "", false, null],
+      ...quick.map(secs => [(t ? "Restart: " : "Start: ") + TaskTimers.durLabel(secs), "", true, () => startTimer(n, secs)]),
+      ["Other length or a time…", "", true, () => askDuration(n.id, "")],
+      null,
+      ...(a ? [[`Start its planned timer (${a.ask ? "asks how long" : TaskTimers.durLabel(a.seconds)})`, "", !TaskStore.isClosed(n), () => act(n, d => { if (d && TaskStore.find(d, n.id)) TaskStore.find(d, n.id).node.timer = null; return TaskTimers.startPlanned(d, n.id) === "ask" ? { ask: [n.id] } : null; })]] : []),
+      [a ? "Change the planned timer…" : "Plan a timer (for templates)…", "", true, () => openPlan(n)],
+      ...(t ? [["Stop the timer", "", true, () => act(n, d => TaskTimers.stop(d, n.id, "stopped"))]] : [])
+    ];
+    openMenu(x, y, items);
+  }
+
+  // Up next: every timer, the ones that need you first.
+  function drawUpNext() {
+    const ul = $("nextList");
+    ul.replaceChildren();
+    const items = TaskTimers.list(doc);
+    if (!items.length) {
+      ul.append(el("li", "empty", "No timers. Start one with a task's ⏱ button, or plan them in a template so they start by themselves."));
+      return;
+    }
+    const snooze = TaskTimers.parseDuration(settings.snooze, false) || 300;
+    items.forEach(it => {
+      const n = it.node;
+      const li = el("li", "nrow " + it.state);
+      let chip;
+      if (it.state === "ask") {
+        chip = el("button", "tchip ask", "⏲ how long?");
+        chip.title = (n.timer.question ? n.timer.question + " - " : "") + "click to set the timer";
+        chip.onclick = () => askDuration(n.id);
+      } else {
+        chip = el("span", "tchip");
+        chip.dataset.due = n.timer.dueAt;
+      }
+      const main = el("div", "nmain");
+      const t = el("button", "ntitle", n.title);
+      t.title = "Show this task";
+      t.onclick = () => goToTask(n.id);
+      const where = it.path.slice(0, -1).map(p => p.title).join(" › ");
+      main.append(t);
+      if (where) main.append(el("div", "npath", where));
+      const url = TaskTimers.pageOf(it.path);
+      const btns = el("span", "nbtns");
+      if (url) {
+        const lk = el("button", "", "🔗"); lk.title = "Open its page"; lk.onclick = () => openUrl(url);
+        btns.append(lk);
+      }
+      const ok = el("button", "", "✓"); ok.title = "Done";
+      ok.onclick = () => act(n, d => TaskTimers.setDone(d, n.id, true));
+      const sn = el("button", "", "+" + TaskTimers.durLabel(snooze)); sn.title = `Snooze: restart for ${TaskTimers.durLabel(snooze)}`;
+      sn.onclick = () => startTimer(n, snooze);
+      const st = el("button", "", "■"); st.title = "Stop the timer (the task stays open)";
+      st.onclick = () => act(n, d => TaskTimers.stop(d, n.id, "stopped"));
+      btns.append(ok, sn, st);
+      li.append(chip, main, btns);
+      li.oncontextmenu = e => { e.preventDefault(); showTimerMenu(e.clientX, e.clientY, n); };
+      ul.append(li);
+    });
+    tickClocks();
+  }
+
+  // Shows a task in the list: its page's view if it belongs to the open page, else All; selected.
+  function goToTask(id) {
+    const path = TaskStore.pathTo(doc, id);
+    if (!path.length) return;
+    goPending = null;
+    const parent = path.length > 1 ? path[path.length - 2].id : "";
+    mode = pageNodeId && TaskStore.isInside(doc, pageNodeId, id) && id !== pageNodeId ? "page" : "all";
+    if (mode === "all") pageZoom = pageNodeId;
+    zoomTo(parent, id);
+    const r = rowOf(id);
+    if (r) r.scrollIntoView({ block: "center" });
+  }
+
+  // ---- plan dialog ----
+  let planFor = "";
+  function openPlan(n) {
+    planFor = n.id;
+    const a = TaskTimers.normAuto(n.autoTimer) || { seconds: 300, ask: false, question: "", start: "afterPrevious" };
+    $("planTitle").textContent = `Planned timer for "${short(n.title)}"`;
+    $("planLen").value = a.ask ? "" : TaskTimers.durLabel(a.seconds);
+    $("planAsk").checked = a.ask;
+    $("planQ").value = a.question;
+    document.querySelector(`input[name=planStart][value=${a.start}]`).checked = true;
+    $("planRemove").hidden = !n.autoTimer;
+    planAskChanged();
+    $("planDialog").showModal();
+  }
+  function planAskChanged() {
+    const ask = $("planAsk").checked;
+    $("planLen").disabled = ask;
+    $("planQRow").hidden = !ask;
+  }
+  async function savePlan() {
+    const ask = $("planAsk").checked;
+    const secs = ask ? 0 : TaskTimers.parseDuration($("planLen").value, false);
+    if (!ask && !(secs > 0)) { alert("Type a length like 5, 30s, 5m or 1h 30 - or tick \"Ask how long\"."); return; }
+    const start = document.querySelector("input[name=planStart]:checked").value;
+    const at = { seconds: secs, ask, question: $("planQ").value.trim(), start };
+    $("planDialog").close();
+    focusId = planFor;
+    await save(d => TaskTimers.setPlan(d, planFor, at));
+    toast("Planned timer saved: " + TaskTimers.planLabel(at) + ". Save the task as a template to keep it there.");
+  }
+
+  // ---- settings dialog ----
+  function openSettings() {
+    $("setQuick").value = settings.quick;
+    $("setSnooze").value = settings.snooze;
+    $("setRemind").value = settings.remind;
+    $("setDialog").showModal();
+  }
+  async function saveSettingsDialog() {
+    const quick = $("setQuick").value, snooze = $("setSnooze").value, remind = $("setRemind").value.trim();
+    if (!TaskTimers.durationList(quick).length) { alert("Quick timers: type at least one length, like 2, 5, 10m, 30s."); return; }
+    if (!(TaskTimers.parseDuration(snooze, false) > 0)) { alert("Snooze: type a length like 5, 10m or 30s."); return; }
+    if (!/^\d+(\.\d+)?$/.test(remind)) { alert("Remind again: type a number of minutes (0 = alert only once)."); return; }
+    $("setDialog").close();
+    await TaskTimers.saveSettings({ quick, snooze, remind });
+  }
+
+  async function applyTemplate(tpl, parentId = "") {
+    const z = zoomId();
+    const inside = parentId || (z && TaskStore.find(doc, z) ? z : "");
+    const forPage = !inside && mode === "page" && !pageNodeId && pageIsWeb();
+    const node = TaskTemplates.toNode(tpl, forPage ? page.title : "");
+    focusId = node.id;
+    handleAsk(await save(d => {
+      TaskStore.addNode(d, node, inside);
+      if (forPage) TaskStore.setPageLink(d, node.id, page.url, page.title);
+      return TaskTimers.startNowIn(d, node.id);                  // planned timers marked "when added"
+    }));
+    toast(`Added "${tpl.name}"`, () => save(d => TaskStore.removeTask(d, node.id)));
+  }
+
+  async function saveAsTemplate(n) {
+    if (!n) { toast("Click a task first, then save it as a template."); return; }
+    if (!n.children.length && !confirm(`"${n.title}" has no sub-tasks, so the template would be empty. Save it anyway?`)) return;
+    const name = prompt("Name for the template:", n.title);
+    if (name === null || !name.trim()) return;
+    if (TaskTemplates.byName(tpls, name) && !confirm(`A template called "${name.trim()}" already exists. Replace it?`)) return;
+    const how = await TaskTemplates.mutate(d => TaskTemplates.put(d, TaskTemplates.fromNode(n, name)));
+    toast(`Template "${name.trim()}" ${how === "replaced" ? "replaced" : "saved"}. Use it from Templates ▾.`);
+  }
+
+  // The templates list as a menu at x, y. parentId: add inside that task.
+  function showTemplateMenu(x, y, parentId = "") {
+    const sel = focusId && TaskStore.find(doc, focusId), z = zoomId() && TaskStore.find(doc, zoomId());
+    const target = sel ? sel.node : z ? z.node : null;
+    const where = parentId ? "inside this task" : z ? "inside the focused task" : mode === "page" && !pageNodeId && pageIsWeb() ? "as this page's task" : "at the top";
+    const items = [
+      ["Add a checklist " + where + ":", "", false, null],
+      ...tpls.templates.map(t => [t.name, "", true, () => applyTemplate(t, parentId)]),
+      ...(tpls.templates.length ? [] : [["(no templates yet)", "", false, null]]),
+      null,
+      ...(parentId ? [] : [[target ? `Save "${short(target.title)}" as a template…` : "Save a task as a template… (click one first)", "", !!target, () => saveAsTemplate(target)]]),
+      ["Manage templates…", "", true, openTemplateDialog]
+    ];
+    openMenu(x, y, items);
+  }
+  const short = t => t.length > 28 ? t.slice(0, 27) + "…" : t;
+
+  function openTemplateDialog() {
+    drawTemplateDialog();
+    $("tplDialog").showModal();
+  }
+  function drawTemplateDialog() {
+    const ul = $("tplList");
+    ul.replaceChildren();
+    if (!tpls.templates.length) ul.append(el("li", "empty", "No templates yet. Right-click a task → Save as template."));
+    const count = steps => steps.reduce((s, x) => s + 1 + count(x.children || []), 0);
+    tpls.templates.forEach(t => {
+      const li = el("li");
+      const name = el("span", "tplName", t.name);
+      const info = el("span", "tplInfo", `${count(t.steps)} steps`);
+      const ren = el("button", "", "Rename");
+      ren.onclick = async () => {
+        const nm = prompt("New name for the template:", t.name);
+        if (nm === null) return;
+        const ok = await TaskTemplates.mutate(d => TaskTemplates.rename(d, t.id, nm));
+        if (!ok) alert("That name is empty or another template already has it.");
+      };
+      const del = el("button", "", "Delete");
+      del.onclick = async () => {
+        const gone = await TaskTemplates.mutate(d => TaskTemplates.remove(d, t.id));
+        if (gone) toast(`Deleted template "${gone.name}"`, () => TaskTemplates.mutate(d => { d.templates.push(gone); }));
+      };
+      li.append(name, info, ren, del);
+      ul.append(li);
+    });
+  }
+  function exportTemplates() {
+    const blob = new Blob([JSON.stringify(tpls, null, 2)], { type: "application/json" });
+    const a = el("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "task-templates.json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+  async function importTemplates(file) {
+    try {
+      const raw = JSON.parse(await file.text());
+      const r = await TaskTemplates.mutate(d => TaskTemplates.importInto(d, raw));
+      toast(`Imported: ${r.added} new, ${r.replaced} replaced.`);
+    } catch (err) {
+      alert("Could not read that file as templates: " + err.message);
+    }
+  }
+
+  // ---------------- keyboard (on a selected row) ----------------
+  function rowKey(e, n) {
+    if (e.target !== e.currentTarget) return;           // typing in the title, etc.
+    const k = e.key;
+    const go = r => { if (r) { e.preventDefault(); r.focus(); r.scrollIntoView({ block: "nearest" }); } };
+    const rows = visibleRows(), i = rows.indexOf(e.currentTarget);
+    if (k === "ArrowRight" && e.altKey) { e.preventDefault(); zoomTo(n.id); }
+    else if (k === "ArrowLeft" && e.altKey) { e.preventDefault(); zoomOut(); }
+    else if (k === "ArrowUp" && e.altKey) { e.preventDefault(); act(n, d => TaskStore.move(d, n.id, -1)); }
+    else if (k === "ArrowDown" && e.altKey) { e.preventDefault(); act(n, d => TaskStore.move(d, n.id, 1)); }
+    else if (k === "ArrowUp") { if (i === 0) { e.preventDefault(); $("newTitle").focus(); } else go(rows[i - 1]); }
+    else if (k === "ArrowDown") go(rows[i + 1]);
+    else if (k === "ArrowLeft") {
+      e.preventDefault();
+      if (n.children.length && !n.collapsed) toggleCollapsed(n);
+      else { const p = TaskStore.parentOf(doc, n.id); if (p) go(rowOf(p.id)); }
+    } else if (k === "ArrowRight") {
+      e.preventDefault();
+      if (n.children.length && n.collapsed) toggleCollapsed(n);
+      else if (n.children.length) go(rowOf(n.children[0].id));
+    } else if (k === "Tab") {
+      e.preventDefault();
+      const p = TaskStore.parentOf(doc, n.id);
+      if (e.shiftKey && p && p.id === zoomId()) return;  // can't leave the focused task
+      act(n, d => e.shiftKey ? TaskStore.outdent(d, n.id) : TaskStore.indent(d, n.id));
+    }
+    else if (k === "Enter" && e.shiftKey) { e.preventDefault(); openComposer("child", n.id); }
+    else if (k === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); act(n, d => TaskTimers.setDone(d, n.id, !n.done)); }
+    else if (k === "Enter") { e.preventDefault(); openComposer("after", n.id); }
+    else if (k === " " && e.shiftKey) { e.preventDefault(); toggleNA(n); }
+    else if (k === " " && n.condition && !n.answer && !n.cancelled) { e.preventDefault(); act(n, d => TaskStore.answer(d, n.id, "yes")); }
+    else if (k === " " && !n.cancelled) { e.preventDefault(); act(n, d => TaskTimers.setDone(d, n.id, !n.done)); }
+    else if (k === "F2") { e.preventDefault(); renameRow(n); }
+    else if (k === "Delete") { e.preventDefault(); remove(n.id); }
+    else if (k === "ContextMenu" || (k === "F10" && e.shiftKey)) {
+      e.preventDefault();
+      const r = e.currentTarget.getBoundingClientRect();
+      showMenu(r.left + 30, r.bottom, n);
+    }
+  }
+  // Alt+← anywhere (not while typing): up one level
+  document.addEventListener("keydown", e => {
+    if (e.defaultPrevented || !e.altKey || e.key !== "ArrowLeft") return;
+    if (e.target.closest && e.target.closest("input,[contenteditable=true]")) return;
+    e.preventDefault(); zoomOut();
+  });
+
+  // ---------------- right-click menu ----------------
+  // Done / N/A / condition items, shared by the row and focus-head menus.
+  function stateItems(n) {
+    const out = [];
+    if (n.condition && !n.answer && !n.cancelled) out.push(["Yes - this applies (show its steps)", "Space", true, () => act(n, d => TaskStore.answer(d, n.id, "yes"))]);
+    else if (!n.cancelled) out.push([n.done ? "Mark as not done" : "Mark as done", "Space", true, () => act(n, d => TaskTimers.setDone(d, n.id, !n.done))]);
+    out.push([n.cancelled ? "Not N/A (open it again)" : "Mark as N/A (not needed)", "Shift+Space", true, () => toggleNA(n)]);
+    if (n.condition && n.answer) out.push(["Undo the Yes answer", "", true, () => act(n, d => TaskStore.answer(d, n.id, ""))]);
+    out.push([n.condition ? "Not a condition (normal task)" : "Make it a condition (if…)", "", true, () => act(n, d => TaskStore.setCondition(d, n.id, !n.condition))]);
+    return out;
+  }
+
+  function showMenu(x, y, n, isFocusHead = false) {
+    const f = TaskStore.find(doc, n.id);
+    if (!f) return;
+    const p = TaskStore.parentOf(doc, n.id);
+    const z = zoomId();
+    const can = fn => fn(structuredClone(doc), n.id);
+    const url = TaskStore.urlOf(n);
+    const pageItems = url
+      ? [["Open connected page", "", true, () => openUrl(url)], ["Disconnect from page", "", true, () => connect(n, "")]]
+      : [...(!inTab && pageIsWeb() ? [["Connect to this page", "", true, () => connect(n, page.url, page.title)]] : []),
+         ["Connect to a page address…", "", true, () => connectToAddress(n)]];
+    const items = isFocusHead ? [
+      ...stateItems(n),
+      ["Rename", "", true, () => startEdit(n, document.querySelector("#focusHead h2"))],
+      ["Up one level", "Alt+←", true, zoomOut],
+      ["Timer…", "", true, () => showTimerMenu(x, y, n)],
+      null, ...pageItems,
+      null,
+      ["Save as template…", "", true, () => saveAsTemplate(n)]
+    ] : [
+      ["Focus on this task", "Alt+→", true, () => zoomTo(n.id)],
+      null,
+      ["Add task below", "Enter", true, () => openComposer("after", n.id)],
+      ["Add sub-task", "Shift+Enter", true, () => openComposer("child", n.id)],
+      null,
+      ...stateItems(n),
+      ["Rename", "F2", true, () => renameRow(n)],
+      ["Timer…", "", true, () => showTimerMenu(x, y, n)],
+      null,
+      ["Indent (make sub-task)", "Tab", can(TaskStore.indent), () => act(n, d => TaskStore.indent(d, n.id))],
+      ["Outdent (move out)", "Shift+Tab", !!p && p.id !== z, () => act(n, d => TaskStore.outdent(d, n.id))],
+      ["Move up", "Alt+↑", can((d, id) => TaskStore.move(d, id, -1)), () => act(n, d => TaskStore.move(d, n.id, -1))],
+      ["Move down", "Alt+↓", can((d, id) => TaskStore.move(d, id, 1)), () => act(n, d => TaskStore.move(d, n.id, 1))],
+      null, ...pageItems,
+      null,
+      ["Save as template…", "", true, () => saveAsTemplate(n)],
+      ["Add a template inside…", "", true, () => showTemplateMenu(x, y, n.id)],
+      null,
+      ...(n.children.length ? [[n.collapsed ? "Show sub-tasks" : "Hide sub-tasks", n.collapsed ? "→" : "←", true, () => toggleCollapsed(n)]] : []),
+      ["Remove", "Delete", true, () => remove(n.id)]
+    ];
+    openMenu(x, y, items);
+  }
+
+  // items: [label, keys, enabled, fn] or null (a line). A disabled item without fn is a heading.
+  function openMenu(x, y, items) {
+    const menu = $("menu");
+    menu.replaceChildren(...items.map(it => {
+      if (!it) return el("div", "sep");
+      const [label, keys, enabled, fn] = it;
+      if (!fn) return el("div", "mhead", label);
+      const b = el("button");
+      b.append(el("span", "", label), el("kbd", "", keys));
+      b.disabled = !enabled;
+      b.onclick = () => { hideMenu(); fn(); };
+      return b;
+    }));
+    menu.hidden = false;
+    const w = menu.offsetWidth, h = menu.offsetHeight;
+    menu.style.left = Math.max(4, Math.min(x, innerWidth - w - 4)) + "px";
+    menu.style.top = Math.max(4, Math.min(y, innerHeight - h - 4)) + "px";
+    const firstOn = menu.querySelector("button:not(:disabled)");
+    if (firstOn) firstOn.focus();
+  }
+  function hideMenu() { $("menu").hidden = true; }
+  $("menu").onkeydown = e => {
+    const btns = [...$("menu").querySelectorAll("button:not(:disabled)")], i = btns.indexOf(document.activeElement);
+    if (e.key === "Escape") { hideMenu(); focusSelected(); }
+    else if (e.key === "ArrowDown") { e.preventDefault(); btns[(i + 1) % btns.length].focus(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); btns[(i - 1 + btns.length) % btns.length].focus(); }
+  };
+  document.addEventListener("mousedown", e => { if (!$("menu").hidden && !e.target.closest("#menu")) hideMenu(); });
+  addEventListener("blur", hideMenu);
+  addEventListener("resize", hideMenu);
+
+  // ---------------- drag and drop ----------------
+  function startDrag(e, n, row) {
+    dragId = n.id;
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", n.title);
+    e.dataTransfer.setDragImage(row, 12, 12);
+    setTimeout(() => row.classList.add("dragging"), 0);
+  }
+  function endDrag() {
+    dragId = "";
+    document.querySelectorAll(".dragging,.drop-before,.drop-after,.drop-inside")
+      .forEach(r => r.classList.remove("dragging", "drop-before", "drop-after", "drop-inside"));
+  }
+  // top 30% of a row: before it · bottom 30%: after it · middle: inside it
+  function dropZone(e, row) {
+    const r = row.getBoundingClientRect(), y = (e.clientY - r.top) / r.height;
+    return y < 0.3 ? "before" : y > 0.7 ? "after" : "inside";
+  }
+  function dragOver(e, n, row) {
+    if (!dragId || TaskStore.isInside(doc, dragId, n.id)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    const z = dropZone(e, row);
+    row.classList.toggle("drop-before", z === "before");
+    row.classList.toggle("drop-after", z === "after");
+    row.classList.toggle("drop-inside", z === "inside");
+  }
+  function drop(e, n, row) {
+    if (!dragId) return;
+    e.preventDefault();
+    const id = dragId, where = dropZone(e, row);
+    endDrag();
+    focusId = id;
+    save(d => TaskStore.moveTo(d, id, n.id, where));
+  }
+
+  // ---------------- page ----------------
   async function showShortcut() {
     const cmd = (await chrome.commands.getAll()).find(c => c.name === OPEN_COMMAND);
     if (cmd && cmd.shortcut) $("keys").textContent = cmd.shortcut;
   }
 
-  $("addBtn").onclick = add;
-  $("newTitle").onkeydown = e => { if (e.key === "Enter") add(); };
-  $("doneHead").onclick = async () => { showDone = !showDone; chrome.storage.local.set({ tasksShowDone: showDone }); render(await TaskStore.load()); };
-  $("openTab").onclick = () => chrome.tabs.create({ url: chrome.runtime.getURL("tasks/tasks.html?view=tab") });
+  $("addBtn").onclick = addTop;
+  $("newTitle").onkeydown = e => {
+    if (e.key === "Enter") addTop();
+    if (e.key === "ArrowDown") { const r = visibleRows()[0]; if (r) { e.preventDefault(); r.focus(); } }
+  };
+  $("doneHead").onclick = () => { showDone = !showDone; chrome.storage.local.set({ tasksShowDone: showDone }); redraw(); };
+  $("openTab").onclick = () => {
+    const z = zoomId();
+    chrome.tabs.create({ url: chrome.runtime.getURL("tasks/tasks.html?view=tab" + (z ? "#" + encodeURIComponent(z) : "")) });
+  };
+  $("helpBtn").onclick = () => { $("help").hidden = !$("help").hidden; };
+  $("tabPage").onclick = () => setMode("page");
+  $("tabAll").onclick = () => setMode("all");
+  $("newPageTask").onclick = newPageTask;
+  const menuBelow = (btn, parentId) => { const r = btn.getBoundingClientRect(); showTemplateMenu(r.left, r.bottom + 2, parentId); };
+  $("tplBtn").onclick = () => menuBelow($("tplBtn"));
+  $("pageTpl").onclick = () => menuBelow($("pageTpl"));
+  $("tplClose").onclick = () => $("tplDialog").close();
+  $("tplExport").onclick = exportTemplates;
+  $("tplImport").onclick = () => $("tplFile").click();
+  $("tplFile").onchange = () => { const f = $("tplFile").files[0]; $("tplFile").value = ""; if (f) importTemplates(f); };
+  TaskTemplates.onChange(d => { tpls = d; if ($("tplDialog").open) drawTemplateDialog(); });
+  TaskTemplates.load().then(d => { tpls = d; }).catch(() => {});
+  if (inTab) addEventListener("popstate", () => { allZoom = decodeURIComponent(location.hash.slice(1)); focusId = ""; redraw(); });
+
+  $("tabNext").onclick = () => setMode("next");
+  $("setBtn").onclick = openSettings;
+  $("setSave").onclick = saveSettingsDialog;
+  $("setCancel").onclick = () => $("setDialog").close();
+  $("planAsk").onchange = planAskChanged;
+  $("planSave").onclick = savePlan;
+  $("planCancel").onclick = () => $("planDialog").close();
+  $("planRemove").onclick = async () => { $("planDialog").close(); await save(d => TaskTimers.setPlan(d, planFor, null)); toast("Planned timer removed."); };
+  setInterval(tickClocks, 1000);
+
+  // A notification was clicked: show that task (after the page switch it may cause).
+  const FOCUS_KEY = "tasksFocusRequest";
+  const takeFocusRequest = req => {
+    if (!req || Date.now() - req.at > 15000) return;
+    goPending = { id: req.id, until: Date.now() + 4000 };
+    goToTask(req.id);
+  };
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local") return;
+    if (changes[FOCUS_KEY]) takeFocusRequest(changes[FOCUS_KEY].newValue);
+    if (changes[TaskTimers.SETTINGS_KEY]) { settings = TaskTimers.normSettings(changes[TaskTimers.SETTINGS_KEY].newValue); redraw(); }
+  });
 
   TaskStore.onChange(render);
   (async () => {
+    settings = await TaskTimers.loadSettings();
     const d = await chrome.storage.local.get("tasksShowDone");
     if (d.tasksShowDone === false) showDone = false;
     render(await TaskStore.load());
     showShortcut();
     $("newTitle").focus();
+    await watchPage();
+    takeFocusRequest((await chrome.storage.local.get(FOCUS_KEY))[FOCUS_KEY]);
   })();
 })();

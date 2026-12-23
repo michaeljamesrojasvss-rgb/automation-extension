@@ -1,0 +1,236 @@
+// Task timers. Pure functions on the tasks document (unit-tested in tasks/test/), shared by the
+// Tasks page and the background (alarms, notifications, the overdue badge).
+//
+// node.autoTimer  a planned timer: { seconds, ask, question, start }
+//                   seconds   its length (0 when it asks)
+//                   ask       true: ask "how long?" when it starts (question = what to ask, e.g. "When is the ETA?")
+//                   start     "afterPrevious" when the task above is done or N/A · "manual" · "now" as soon as it's added
+//                 Older / template shapes are accepted: { duration: "5m" }, { minutes: 5 }, { ask, question }.
+// node.timer      a running timer: { state: "running", startedAt, dueAt, seconds, notifiedAt }
+//                 or one waiting for its length: { state: "ask", question, startedAt }
+// A timer ends only when its task is done / N/A (or a branch above it goes N/A), or you stop it.
+// Settings (chrome.storage "taskSettings"): quick timer lengths, snooze length, remind-again interval.
+globalThis.TaskTimers = globalThis.TaskTimers || (() => {
+  const Store = globalThis.TaskStore || (typeof require !== "undefined" ? require("./tasks-store.js") : null);
+  const STARTS = ["afterPrevious", "manual", "now"];
+  const SETTINGS_KEY = "taskSettings";
+  const DEFAULT_SETTINGS = { quick: "2, 5, 10, 15, 30", snooze: "5", remind: "5" };
+  const iso = d => new Date(d).toISOString();
+
+  // "5" (minutes), "30s", "5m", "1h 30", "1h 30m", "1.5h" -> seconds. With allowClock also "3:30 pm", "15:30",
+  // "3pm" -> seconds until then (today, or tomorrow if passed; no am/pm: the next time the clock shows it). -1 = can't read.
+  function parseDuration(text, allowClock = true, now = new Date()) {
+    const t = String(text ?? "").trim().toLowerCase();
+    if (!t) return -1;
+    if (/^\d+(\.\d+)?$/.test(t)) return Math.round(parseFloat(t) * 60);
+    let m = t.match(/^(\d+)\s*h(?:ours?|rs?)?\s+(\d+)$/);
+    if (m) return +m[1] * 3600 + +m[2] * 60;
+    m = t.match(/^(?:(\d+(?:\.\d+)?)\s*h(?:ours?|rs?)?)?\s*(?:(\d+(?:\.\d+)?)\s*m(?:in(?:ute)?s?)?)?\s*(?:(\d+)\s*s(?:ec(?:ond)?s?)?)?$/);
+    if (m && (m[1] || m[2] || m[3])) return Math.round((+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0));
+    m = allowClock && t.match(/^(\d{1,2})(?::(\d\d))?\s*(am|pm|a|p)?$/);
+    if (m && (m[2] || m[3])) {
+      let h = +m[1];
+      const mi = m[2] ? +m[2] : 0;
+      if (h > 23 || mi > 59) return -1;
+      if (m[3]) h = (h % 12) + (m[3][0] === "p" ? 12 : 0);
+      const target = new Date(now);
+      target.setHours(h, mi, 0, 0);
+      let diff = Math.round((target - now) / 1000);
+      if (!m[3]) while (diff <= 0) diff += 12 * 3600;
+      else if (diff <= 0) diff += 24 * 3600;
+      return diff;
+    }
+    return -1;
+  }
+
+  // "2, 5m, 30s" -> [120, 300, 30] (bad parts skipped)
+  const durationList = text => String(text ?? "").split(/[,;]/).map(p => parseDuration(p, false)).filter(s => s > 0);
+
+  // 45 -> "45s", 300 -> "5m", 5400 -> "1h 30m"
+  function durLabel(sec) {
+    sec = Math.max(0, Math.round(sec));
+    if (sec < 60) return sec + "s";
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+    if (h) return h + "h" + (m ? " " + m + "m" : "");
+    return m + "m" + (s ? " " + s + "s" : "");
+  }
+
+  // Countdown text: 252 -> "4:12", 3723 -> "1:02:03"
+  function clock(sec) {
+    sec = Math.max(0, Math.round(sec));
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+    const p = n => String(n).padStart(2, "0");
+    return h ? `${h}:${p(m)}:${p(s)}` : `${m}:${p(s)}`;
+  }
+
+  // Any planned-timer shape -> { seconds, ask, question, start } or null
+  function normAuto(at) {
+    if (!at || typeof at !== "object") return null;
+    let secs = 0;
+    if (typeof at.seconds === "number") secs = at.seconds;
+    else if (at.duration !== undefined) secs = Math.max(0, parseDuration(String(at.duration), false));
+    else if (typeof at.minutes === "number") secs = at.minutes * 60;
+    let question = String(at.question ?? "");
+    let ask = at.ask;
+    if (typeof ask === "string") { if (ask.trim() && !question) question = ask; ask = !!ask.trim(); }
+    ask = !!ask;
+    const start = STARTS.includes(at.start) ? at.start : "afterPrevious";
+    if (!ask && secs <= 0) return null;
+    return { seconds: ask ? 0 : Math.round(secs), ask, question, start };
+  }
+
+  // "5m, after the task above" etc.
+  function planLabel(at) {
+    const a = normAuto(at);
+    if (!a) return "";
+    const what = a.ask ? "asks how long" : durLabel(a.seconds);
+    const when = { afterPrevious: "after the task above", manual: "when you start it", now: "when added" }[a.start];
+    return `${what}, ${when}`;
+  }
+
+  const history = (n, kind, what, now) => { n.history.push({ at: iso(now), kind, what }); };
+
+  // Starts (or restarts) a timer on a task.
+  function start(doc, id, seconds, now = new Date(), why = "") {
+    const f = Store.find(doc, id);
+    if (!f || !(seconds > 0)) return false;
+    seconds = Math.round(seconds);
+    f.node.timer = { state: "running", startedAt: iso(now), dueAt: iso(+new Date(now) + seconds * 1000), seconds, notifiedAt: "" };
+    history(f.node, "start", why || `timer ${durLabel(seconds)} started`, now);
+    return true;
+  }
+
+  // A timer that waits for you to say how long.
+  function askFor(doc, id, question, now = new Date()) {
+    const f = Store.find(doc, id);
+    if (!f) return false;
+    f.node.timer = { state: "ask", question: String(question || ""), startedAt: iso(now) };
+    history(f.node, "start", "planned timer waiting for a length", now);
+    return true;
+  }
+
+  function stop(doc, id, reason = "stopped", now = new Date()) {
+    const f = Store.find(doc, id);
+    if (!f || !f.node.timer) return false;
+    f.node.timer = null;
+    history(f.node, "end", reason, now);
+    return true;
+  }
+
+  // Starts a task's planned timer. -> "started" | "ask" | null (no plan, or it already has a timer)
+  function startPlanned(doc, id, now = new Date()) {
+    const f = Store.find(doc, id);
+    const at = f && normAuto(f.node.autoTimer);
+    if (!at || f.node.timer || Store.isClosed(f.node)) return null;
+    if (at.ask) { askFor(doc, id, at.question, now); return "ask"; }
+    start(doc, id, at.seconds, now, `planned timer ${durLabel(at.seconds)} started`);
+    return "started";
+  }
+
+  function setPlan(doc, id, at) {
+    const f = Store.find(doc, id);
+    if (!f) return false;
+    f.node.autoTimer = at ? normAuto(at) : null;
+    return true;
+  }
+
+  // What a planned timer start produced: ids started, ids waiting for a length.
+  const result = () => ({ started: [], ask: [] });
+  const note = (r, id, how) => { if (how === "started") r.started.push(id); if (how === "ask") r.ask.push(id); };
+
+  // After a task is closed: the next open task below it starts its planned timer, if it starts that way.
+  function startNextPlanned(doc, id, now, r) {
+    const f = Store.find(doc, id);
+    if (!f) return;
+    const next = f.list.slice(f.index + 1).find(n => !Store.isClosed(n));
+    const at = next && normAuto(next.autoTimer);
+    if (at && at.start === "afterPrevious") note(r, next.id, startPlanned(doc, next.id, now));
+  }
+
+  // Done on/off. Done ends its timer and starts the next planned one. -> { started, ask }
+  function setDone(doc, id, done, now = new Date()) {
+    const r = result();
+    if (!Store.setDone(doc, id, done, now) || !done) return r;
+    stop(doc, id, "done", now);
+    startNextPlanned(doc, id, now, r);
+    return r;
+  }
+
+  // N/A on/off. N/A ends every timer in the branch and starts the next planned one. -> { started, ask }
+  function setCancelled(doc, id, cancelled, now = new Date()) {
+    const r = result();
+    if (!Store.setCancelled(doc, id, cancelled, now) || !cancelled) return r;
+    const f = Store.find(doc, id);
+    const walk = n => { stop(doc, n.id, "N/A", now); n.children.forEach(walk); };
+    walk(f.node);
+    startNextPlanned(doc, id, now, r);
+    return r;
+  }
+
+  // A new task (e.g. from a template): planned timers marked "now" start. -> { started, ask }
+  function startNowIn(doc, id, now = new Date()) {
+    const r = result();
+    const f = Store.find(doc, id);
+    const walk = n => {
+      const at = normAuto(n.autoTimer);
+      if (at && at.start === "now") note(r, n.id, startPlanned(doc, n.id, now));
+      n.children.forEach(walk);
+    };
+    if (f) walk(f.node);
+    return r;
+  }
+
+  const secsLeft = (t, now = new Date()) => Math.round((new Date(t.dueAt) - new Date(now)) / 1000);
+
+  // Up next: every timer -> [{ node, path, state: "ask" | "overdue" | "running", secs }]
+  // Waiting-for-length first, then overdue (longest overdue first), then running (soonest first).
+  // Timers on closed tasks or under an N/A task are left out.
+  function list(doc, now = new Date()) {
+    const out = [];
+    const walk = (nodes, path, underNA) => nodes.forEach(n => {
+      const p = [...path, n], na = underNA || n.cancelled;
+      if (n.timer && !na && !n.done) {
+        if (n.timer.state === "ask") out.push({ node: n, path: p, state: "ask", secs: 0 });
+        else if (n.timer.dueAt) {
+          const s = secsLeft(n.timer, now);
+          out.push({ node: n, path: p, state: s <= 0 ? "overdue" : "running", secs: s });
+        }
+      }
+      walk(n.children, p, na);
+    });
+    walk(doc.tasks, [], false);
+    const rank = { ask: 0, overdue: 1, running: 2 };
+    return out.sort((a, b) => rank[a.state] - rank[b.state] || a.secs - b.secs);
+  }
+
+  // The page a task belongs to: its own link, or the nearest one above it.
+  const pageOf = path => { for (let i = path.length - 1; i >= 0; i--) { const u = Store.urlOf(path[i]); if (u) return u; } return ""; };
+
+  function markNotified(doc, id, now = new Date()) {
+    const f = Store.find(doc, id);
+    if (!f || !f.node.timer || f.node.timer.state !== "running") return false;
+    f.node.timer.notifiedAt = iso(now);
+    return true;
+  }
+
+  // Overdue timers that should alert now: never alerted, or alerted remindMin minutes ago (0 = once only).
+  function dueAlerts(doc, now = new Date(), remindMin = 5) {
+    return list(doc, now).filter(it => {
+      if (it.state !== "overdue") return false;
+      const last = it.node.timer.notifiedAt;
+      if (!last) return true;
+      return remindMin > 0 && (new Date(now) - new Date(last)) >= remindMin * 60000;
+    });
+  }
+
+  const normSettings = s => Object.assign({}, DEFAULT_SETTINGS, s && typeof s === "object" ? s : {});
+  async function loadSettings() { return normSettings((await chrome.storage.local.get(SETTINGS_KEY))[SETTINGS_KEY]); }
+  const saveSettings = s => chrome.storage.local.set({ [SETTINGS_KEY]: normSettings(s) });
+
+  return {
+    STARTS, SETTINGS_KEY, DEFAULT_SETTINGS, parseDuration, durationList, durLabel, clock, normAuto, planLabel,
+    start, askFor, stop, startPlanned, setPlan, setDone, setCancelled, startNowIn, secsLeft, list, pageOf,
+    markNotified, dueAlerts, normSettings, loadSettings, saveSettings
+  };
+})();
+if (typeof module !== "undefined") module.exports = globalThis.TaskTimers;
