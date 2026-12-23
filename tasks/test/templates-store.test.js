@@ -128,3 +128,16 @@ test("condition steps survive a template round trip and start folded", () => {
   assert.equal(n.condition, true); assert.equal(n.answer, ""); assert.equal(n.collapsed, true);
   assert.equal(n.children[0].cancelled, false);
 });
+
+test("templates keep each task's priority", () => {
+  const doc = T.newDoc();
+  const root = T.addTask(doc, "R", undefined, "r");
+  T.addChild(doc, "r", "Urgent step", undefined, "u");
+  T.addChild(doc, "r", "Plain step", undefined, "p");
+  T.setPriority(doc, "u", "high");
+  const tpl = TT.fromNode(root, "X", "x");
+  assert.deepEqual(tpl.steps, [{ title: "Urgent step", priority: "high" }, { title: "Plain step" }]);
+  const n = TT.toNode(TT.normalize({ templates: [tpl] }).templates[0]);
+  assert.equal(n.children[0].priority, "high");
+  assert.equal(n.children[1].priority, "");
+});

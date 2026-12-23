@@ -95,7 +95,10 @@ importScripts("tasks/tasks-store.js", "tasks/timers.js");
     const id = nid.slice(NOTE.length);
     chrome.notifications.clear(nid);
     serial(async () => {
-      if (index === 0) await TaskStore.mutate(d => TaskTimers.setDone(d, id, true));
+      if (index === 0) {
+        const fold = (await TaskTimers.loadSettings()).foldDone;
+        await TaskStore.mutate(d => TaskTimers.setDone(d, id, true, new Date(), fold));
+      }
       else {
         const secs = TaskTimers.parseDuration((await TaskTimers.loadSettings()).snooze, false);
         await TaskStore.mutate(d => TaskTimers.start(d, id, secs > 0 ? secs : 300, new Date(), `snoozed ${TaskTimers.durLabel(secs > 0 ? secs : 300)}`));

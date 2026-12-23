@@ -8,8 +8,9 @@
   h1{font-size:15px;margin:0;flex:1}
   header button{font-size:12px;padding:3px 8px;cursor:pointer;border:1px solid #bbb;background:#f3f3f3;border-radius:3px}
   #add{display:flex;gap:6px;margin-bottom:10px}
-  #newTitle{flex:1;padding:6px 8px;font:inherit;border:1px solid #bbb;border-radius:3px}
-  #newTitle:focus,.composer input:focus{outline:2px solid var(--accent);outline-offset:-1px;border-color:var(--accent)}
+  #newTitle{flex:1;padding:6px 8px;font:inherit;border:1px solid #bbb;border-radius:3px;resize:none;overflow:hidden;line-height:18px}
+  #add{align-items:flex-start}
+  #newTitle:focus,.composer textarea:focus{outline:2px solid var(--accent);outline-offset:-1px;border-color:var(--accent)}
   #addBtn{padding:6px 12px;cursor:pointer;background:var(--accent);color:#fff;border:0;border-radius:3px}
   ul{list-style:none;margin:0;padding:0}
   ul.kids{margin-left:22px;padding-left:6px;border-left:1px solid var(--guide)}
@@ -23,7 +24,11 @@
   .tog{flex:none;width:16px;height:18px;border:0;background:none;padding:0;color:#666;cursor:pointer;font-size:11px}
   .tog:disabled{cursor:default}
   .row input[type=checkbox]{margin:3px 0 0;cursor:pointer;flex:none}
-  .title{flex:1;word-break:break-word;cursor:text;min-height:1.2em;line-height:18px;padding-left:3px}
+  .title{flex:1;word-break:break-word;cursor:text;min-height:1.2em;line-height:18px;padding-left:3px;white-space:pre-wrap}
+  #focusHead h2,.ntitle{white-space:pre-wrap}
+  .bullet{flex:none;width:13px;text-align:center;color:#555;font-size:16px;line-height:18px}
+  li.note>.row>.title{color:#333}
+  .copy{color:#555;font-size:13px}
   .title[contenteditable=true]{outline:2px solid var(--accent);outline-offset:1px;background:#fff}
   .count{flex:none;color:var(--muted);font-size:11px;line-height:18px}
   li.done>.row>.title{text-decoration:line-through;color:#999}
@@ -38,7 +43,8 @@
   .drop-inside{background:#d7e8f7;outline:1px dashed var(--accent)}
 
   .composer{display:flex;gap:6px;padding:3px 2px 3px 36px}
-  .composer input{flex:1;padding:4px 6px;font:inherit;border:1px solid #bbb;border-radius:3px}
+  .composer textarea{flex:1;padding:4px 6px;font:inherit;border:1px solid #bbb;border-radius:3px;resize:none;overflow:hidden;line-height:18px}
+  .composer{align-items:flex-start}
   .composer button{padding:3px 10px;cursor:pointer;background:var(--accent);color:#fff;border:0;border-radius:3px}
 
   .empty{color:var(--muted);padding:12px 2px}
@@ -130,12 +136,24 @@
   #planDialog footer .grow,#setDialog footer .grow{flex:1}
   #planDialog footer button,#setDialog footer button{font-size:12px;padding:4px 10px;cursor:pointer;border:1px solid #bbb;background:#f3f3f3;border-radius:3px}
   #planDialog footer .primary,#setDialog footer .primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+  .row.prio,#nextList .nrow.prio{background:color-mix(in srgb,var(--prio) 14%,transparent);box-shadow:inset 3px 0 0 var(--prio)}
+  .row.prio:hover{background:color-mix(in srgb,var(--prio) 20%,transparent)}
+  .row.prio:focus{background:color-mix(in srgb,var(--prio) 24%,var(--sel));box-shadow:inset 3px 0 0 var(--prio),inset 0 0 0 1px var(--accent)}
+  li.done>.row.prio,li.na>.row.prio{background:color-mix(in srgb,var(--prio) 6%,transparent);box-shadow:inset 3px 0 0 color-mix(in srgb,var(--prio) 40%,transparent)}
+  #menu .swatch{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+  #setDialog h4{margin:12px 0 2px;font-size:12.5px;color:#333;border-bottom:1px solid var(--line);padding-bottom:2px}
+  #levelList li{display:flex;align-items:center;gap:6px;margin:4px 0}
+  #levelList input[type=color]{width:34px;height:24px;padding:0;border:1px solid #bbb;border-radius:3px;background:none;cursor:pointer}
+  #levelList input[type=text]{flex:1;padding:3px 6px;font:inherit;border:1px solid #bbb;border-radius:3px}
+  #levelList .lkey{color:var(--muted);font-size:11px;width:38px}
+  #levelList button,#setDialog .small{font-size:12px;padding:2px 7px;cursor:pointer;border:1px solid #ccc;background:#f6f6f6;border-radius:3px}
   [hidden]{display:none!important}
 </style></head>
 <body>
   <header>
     <h1>Tasks</h1>
     <button id="tplBtn" title="Add a ready-made checklist, or save a task as one">Templates ▾</button>
+    <button id="gearBtn" title="Settings: priorities, folding, timers">⚙</button>
     <button id="helpBtn" title="Show mouse and keyboard help">?</button>
     <button id="openTab" title="Open Tasks in a full browser tab">Open in tab ↗</button>
   </header>
@@ -152,12 +170,12 @@
     <p class="hint">Or connect an existing task: in All, right-click it → Connect to this page.</p>
   </div>
   <div id="add">
-    <input id="newTitle" type="text" placeholder="Add a task and press Enter" autocomplete="off">
+    <textarea id="newTitle" rows="1" placeholder="Add a task and press Enter" autocomplete="off" title="Enter: add · Shift+Enter: new line"></textarea>
     <button id="addBtn">Add</button>
   </div>
   <div id="upnext" hidden>
     <ul id="nextList"></ul>
-    <div class="nextfoot"><button id="setBtn" title="Quick timer lengths, snooze length, reminders">Timer settings…</button></div>
+    <div class="nextfoot"><button id="setBtn" title="Quick timer lengths, snooze length, reminders, priorities">Settings…</button></div>
   </div>
   <div id="lists">
     <ul id="open"></ul>
@@ -169,6 +187,8 @@
     <b>Focus:</b> ⤢ (or <kbd>Alt+→</kbd>) shows just that task and its sub-tasks; the path at the top or ← (<kbd>Alt+←</kbd>) goes back up.<br>
     <b>Pages:</b> right-click a task → Connect to this page. When you open that page, the side panel switches to <b>This page</b> and shows that task; 🔗 opens the page.<br>
     <b>N/A:</b> ⊘ (or <kbd>Shift+Space</kbd>) marks a task as not needed without deleting it: it isn't counted, and its sub-tasks fold away. <b>Conditions:</b> right-click → Make it a condition; it then shows <b>✓ Yes</b> (its steps apply) and <b>N/A</b> (skip the whole branch). Saved in templates too.<br>
+    <b>Lines and notes:</b> <kbd>Shift+Enter</kbd> starts a new line while typing. Right-click → Turn into a note (<kbd>Alt+N</kbd>) makes a plain bullet: no tick box, not counted. ⧉ (<kbd>Ctrl+C</kbd>) copies an item with everything under it as text.<br>
+    <b>Priority:</b> right-click → Priority, or <kbd>Alt+1</kbd> <kbd>Alt+2</kbd> <kbd>Alt+3</kbd> (<kbd>Alt+0</kbd> none) colours the task; the levels and colours are in ⚙ Settings.<br>
     <b>Timers:</b> ⏱ on a task starts one (quick lengths, any length, or a time like 3:30 pm); it counts down on the row. When it's due you get a notification with Done / Snooze, and <b>Up next</b> lists overdue timers first. Plan a timer (⏱ → Plan a timer) to have it start by itself when the task above is done or N/A - saved with templates.<br>
     <b>Templates:</b> right-click a task → Save as template saves it with all its sub-tasks. Templates ▾ adds one (inside the focused task, as this page's task, or at the top); right-click → Add a template inside puts one under a task.<br>
     <b>Mouse:</b> <b>+</b> adds a sub-task, <b>×</b> removes, ▸/▾ shows or hides sub-tasks, double-click renames, right-click for everything else.<br>
@@ -197,7 +217,15 @@
     <footer><button id="planRemove">Remove plan</button><span class="grow"></span><button id="planCancel">Cancel</button><button id="planSave" class="primary">Save</button></footer>
   </dialog>
   <dialog id="setDialog">
-    <h3>Timer settings</h3>
+    <h3>Settings</h3>
+    <h4>Tasks</h4>
+    <label class="frow"><input id="setFold" type="checkbox"> Fold a task's sub-tasks away when it's marked done</label>
+    <label class="frow"><input id="setCopyMarks" type="checkbox"> Copy (⧉) includes [x] / [ ] / [N/A] marks</label>
+    <h4>Priorities</h4>
+    <p class="hint">Highest first. Right-click a task → Priority, or Alt+1, Alt+2… (Alt+0 = none). Templates keep each task's priority.</p>
+    <ul id="levelList"></ul>
+    <button id="levelAdd" class="small">+ Add a level</button>
+    <h4>Timers</h4>
     <label class="frow">Quick timers <input id="setQuick" type="text" placeholder="2, 5, 10, 15, 30"></label>
     <p class="hint">Lengths in the ⏱ menu. Plain numbers are minutes; 30s and 1h also work.</p>
     <label class="frow">Snooze <input id="setSnooze" type="text" placeholder="5"></label>

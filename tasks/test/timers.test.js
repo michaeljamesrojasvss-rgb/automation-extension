@@ -166,3 +166,33 @@ test("pageOf finds the nearest connected page above", () => {
   T.setPageLink(doc, "a", "https://a.com/case/2");
   assert.equal(TM.pageOf(T.pathTo(doc, "b")), "https://a.com/case/2");
 });
+
+test("TaskTimers.setDone passes fold through", () => {
+  const doc = outline([["a", [["a1"]]]]);
+  TM.setDone(doc, "a", true, NOW, true);
+  assert.equal(node(doc, "a").collapsed, true);
+});
+
+test("settings: defaults, fold flag, priority levels cleaned", () => {
+  const d = TM.normSettings(undefined);
+  assert.equal(d.foldDone, true);
+  assert.deepEqual(d.priorities.map(l => l.id), ["high", "medium", "low"]);
+  assert.equal(TM.normSettings({ foldDone: false }).foldDone, false);
+  const s = TM.normSettings({ priorities: [
+    { id: "u", name: " Urgent ", color: "#FF0000" }, { id: "u", name: "dup", color: "#000000" },
+    { id: "", name: "no id" }, { id: "x", name: "" }, { id: "c", name: "Bad colour", color: "red" }
+  ] });
+  assert.deepEqual(s.priorities, [{ id: "u", name: "Urgent", color: "#FF0000" }, { id: "c", name: "Bad colour", color: "#888888" }]);
+  assert.deepEqual(TM.normSettings({ priorities: [] }).priorities, []);
+  assert.equal(TM.priorityOf(d, "medium").name, "Medium");
+  assert.equal(TM.priorityOf(d, "gone"), null);
+  assert.equal(TM.priorityOf(d, ""), null);
+});
+
+test("notes are skipped when looking for the next task's planned timer", () => {
+  const doc = outline([["p", [["s1"], ["memo"], ["s2", [], { autoTimer: { duration: "5m" } }]]]]);
+  T.setNote(doc, "memo", true);
+  assert.deepEqual(TM.setDone(doc, "s1", true, NOW).started, ["s2"]);
+  assert.equal(TM.normSettings({}).copyMarks, true);
+  assert.equal(TM.normSettings({ copyMarks: false }).copyMarks, false);
+});

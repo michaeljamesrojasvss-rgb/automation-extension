@@ -1,7 +1,7 @@
 // Task templates: ready-made checklists. Saved under one chrome.storage.local key.
 // Same file format as the Caption Companion's task-templates.json, so a file can move between them:
 //   { templates: [ { id, name, steps: [step, ...] } ] }
-//   step: { title, notes?, condition?: true, children?: [step], timer?: {...}, askWhenDone?: {question, label, required} }
+//   step: { title, notes?, note?: true (a plain bullet), priority?: "<level id>", condition?: true, children?: [step], timer?: {...}, askWhenDone?: {question, label, required} }
 //   condition: an "if" step - shown with Yes / N/A buttons; Yes opens its sub-tasks, N/A cancels the branch.
 // A template's steps become the sub-tasks of one new task. "timer" and "askWhenDone" are kept as they are
 // (in the task's autoTimer / askOnDone) for the timer phase to use.
@@ -21,6 +21,8 @@ globalThis.TaskTemplates = globalThis.TaskTemplates || (() => {
     const out = { title: String(s.title).trim() };
     if (s.notes) out.notes = String(s.notes);
     if (s.condition) out.condition = true;
+    if (s.note) out.note = true;
+    if (s.priority && typeof s.priority === "string") out.priority = s.priority;
     if (isObj(s.timer)) out.timer = s.timer;
     if (isObj(s.askWhenDone)) out.askWhenDone = s.askWhenDone;
     const kids = (Array.isArray(s.children) ? s.children : []).map(cleanStep).filter(Boolean);
@@ -47,6 +49,8 @@ globalThis.TaskTemplates = globalThis.TaskTemplates || (() => {
       const s = { title: n.title };
       if (n.notes) s.notes = n.notes;
       if (n.condition) s.condition = true;
+      if (n.note) s.note = true;
+      if (n.priority) s.priority = n.priority;
       if (isObj(n.autoTimer)) s.timer = structuredClone(n.autoTimer);
       if (isObj(n.askOnDone)) s.askWhenDone = structuredClone(n.askOnDone);
       if (n.children.length) s.children = n.children.map(step);
@@ -60,6 +64,8 @@ globalThis.TaskTemplates = globalThis.TaskTemplates || (() => {
     const make = s => {
       const n = Store.newNode(s.title, now);
       if (s.notes) n.notes = String(s.notes);
+      if (s.priority) n.priority = String(s.priority);
+      if (s.note) n.note = true;
       if (isObj(s.timer)) n.autoTimer = structuredClone(s.timer);
       if (isObj(s.askWhenDone)) n.askOnDone = structuredClone(s.askWhenDone);
       n.children = (s.children || []).map(make);

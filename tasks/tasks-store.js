@@ -6,6 +6,8 @@
 // Node (every key is always present; later phases fill the empty ones):
 //   id, title, notes, done, createdAt, doneAt (ISO strings, doneAt "" while open),
 //   cancelled, cancelledAt  "N/A": not needed (an if-branch that didn't apply). Never done and cancelled at once.
+//   note       true: a plain bullet, not a task - no tick box, not counted, no timers (titles may have several lines)
+//   priority   a priority level id from the settings ("" = none), e.g. "high"
 //   condition  true: an "if" step - answered Yes (its sub-tasks apply) or N/A (the whole branch is cancelled)
 //   answer     "" until a condition is answered, then "yes"
 //   collapsed, children [node, ...],
@@ -23,7 +25,7 @@ globalThis.TaskStore = globalThis.TaskStore || (() => {
   function defaults() {
     return {
       id: "", title: "", notes: "", done: false, createdAt: "", doneAt: "",
-      cancelled: false, cancelledAt: "", condition: false, answer: "",
+      cancelled: false, cancelledAt: "", condition: false, answer: "", priority: "", note: false,
       collapsed: false, children: [],
       link: null, timer: null, autoTimer: null, askOnDone: null, history: []
     };
@@ -53,6 +55,8 @@ globalThis.TaskStore = globalThis.TaskStore || (() => {
         node.cancelled = !!node.cancelled && !node.done;
         if (!node.cancelled) node.cancelledAt = "";
         node.condition = !!node.condition;
+        node.priority = typeof node.priority === "string" ? node.priority : "";
+        node.note = !!node.note;
         node.answer = node.answer === "yes" ? "yes" : "";
         if (!Array.isArray(node.history)) node.history = [];
         node.children = fix(node.children);
@@ -83,12 +87,52 @@ globalThis.TaskStore = globalThis.TaskStore || (() => {
     return node;
   }
 
-  function setDone(doc, id, done, now = new Date()) {
+  // fold: ticking folds the sub-tasks away, un-ticking shows them (the "fold when done" setting).
+  function setDone(doc, id, done, now = new Date(), fold = false) {
     const f = find(doc, id);
     if (!f) return false;
     f.node.done = !!done;
     f.node.doneAt = done ? now.toISOString() : "";
     if (done) { f.node.cancelled = false; f.node.cancelledAt = ""; }
+    if (fold && f.node.children.length) f.node.collapsed = !!done;
+    return true;
+  }
+
+  // Turns a task into a note (a plain bullet) or back. A note is never done / N/A / a condition, and has no timers.
+  function setNote(doc, id, on) {
+    const f = find(doc, id);
+    if (!f) return false;
+    const n = f.node;
+    n.note = !!on;
+    if (on) Object.assign(n, { done: false, doneAt: "", cancelled: false, cancelledAt: "", condition: false, answer: "", timer: null, autoTimer: null });
+    return true;
+  }
+
+  // A task and everything under it as plain text, for the clipboard:
+  //   Case 123
+  //   - [x] Call the provider
+  //     - [ ] 2nd attempt
+  //   - A note (notes have no mark)
+  // marks: false leaves out [x] / [ ] / [N/A]. Extra lines of a title are indented under it.
+  function outlineText(node, marks = true) {
+    const mark = n => !marks || n.note ? "" : n.cancelled ? "[N/A] " : n.done ? "[x] " : "[ ] ";
+    const lines = [];
+    const add = (n, depth) => {
+      const lead = depth === 0 ? "" : "  ".repeat(depth - 1) + "- " + mark(n);
+      const [first, ...rest] = String(n.title).split("\n");
+      lines.push(lead + first);
+      rest.forEach(l => lines.push(" ".repeat(lead.length) + l));
+      n.children.forEach(c => add(c, depth + 1));
+    };
+    add(node, 0);
+    return lines.join("\n");
+  }
+
+  // Priority level id from the settings, or "" for none.
+  function setPriority(doc, id, level) {
+    const f = find(doc, id);
+    if (!f) return false;
+    f.node.priority = String(level || "");
     return true;
   }
 
@@ -283,12 +327,11 @@ globalThis.TaskStore = globalThis.TaskStore || (() => {
   }
 
   // Direct sub-tasks: how many there are and how many are done.
-  // Direct sub-tasks: how many, how many done, how many N/A. "Finished" = every one done or N/A.
-  const childCount = node => ({
-    done: node.children.filter(c => c.done).length,
-    na: node.children.filter(c => c.cancelled).length,
-    total: node.children.length
-  });
+  // Direct sub-tasks (notes left out): how many, how many done, how many N/A. "Finished" = every one done or N/A.
+  const childCount = node => {
+    const tasks = node.children.filter(c => !c.note);
+    return { done: tasks.filter(c => c.done).length, na: tasks.filter(c => c.cancelled).length, total: tasks.length };
+  };
 
   // Number of tasks under a node, at any depth.
   const countUnder = node => node.children.reduce((s, c) => s + 1 + countUnder(c), 0);
@@ -398,7 +441,7 @@ globalThis.TaskStore = globalThis.TaskStore || (() => {
   return {
     STORAGE_KEY, SCHEMA_VERSION, newDoc, newNode, normalize, find, addTask, setDone, setTitle, removeTask, restore,
     parentOf, addChild, addAfter, addNode, indent, outdent, move, isInside, moveTo, setCollapsed, childCount, countUnder,
-    setCancelled, setCondition, answer, stateOf, restoreState, isClosed,
+    setCancelled, setCondition, answer, setPriority, setNote, outlineText, stateOf, restoreState, isClosed,
     pathTo, cleanUrl, sameUrl, urlOf, findByUrl, setPageLink, addPageTask,
     split, load, save, mutate, onChange
   };

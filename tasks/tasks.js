@@ -43,6 +43,8 @@
   const rowOf = id => document.querySelector(`.row[data-id="${CSS.escape(id)}"]`);
   const visibleRows = () => [...document.querySelectorAll("#lists .row")].filter(r => r.offsetParent);
   const save = fn => TaskStore.mutate(fn);
+  // A text box that grows with its lines.
+  const autoGrow = ta => { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + 2 + "px"; };
   const zoomId = () => mode === "page" ? pageZoom : mode === "all" ? allZoom : "";
   const pageIsWeb = () => !!TaskStore.cleanUrl(page.url);
 
@@ -137,6 +139,11 @@
   // ---------------- drawing ----------------
   // The tick box, or ⊘ for an N/A task, or Yes / N/A buttons for an unanswered condition.
   function stateControl(n) {
+    if (n.note) {
+      const b = el("span", "bullet", "•");
+      b.title = "A note (not a task). Right-click → Turn into a task";
+      return b;
+    }
     if (n.cancelled) {
       const b = el("button", "nabox", "⊘");
       b.tabIndex = -1; b.title = "N/A (not needed). Click to open it again (Shift+Space)";
@@ -157,7 +164,7 @@
     const cb = el("input");
     cb.type = "checkbox"; cb.checked = n.done; cb.tabIndex = -1;
     cb.title = n.done ? "Mark as not done" : "Mark as done";
-    cb.onchange = () => act(n, d => TaskTimers.setDone(d, n.id, cb.checked));
+    cb.onchange = () => act(n, d => TaskTimers.setDone(d, n.id, cb.checked, new Date(), settings.foldDone));
     return cb;
   }
 
@@ -185,10 +192,11 @@
   }
 
   function nodeEl(n, underNA = false) {
-    const li = el("li", "node" + (n.done ? " done" : "") + (n.cancelled ? " na" : "") + (underNA ? " under-na" : ""));
+    const li = el("li", "node" + (n.done ? " done" : "") + (n.cancelled ? " na" : "") + (n.note ? " note" : "") + (underNA ? " under-na" : ""));
     const row = el("div", "row");
     row.dataset.id = n.id;
     row.tabIndex = 0;
+    paintPriority(row, n);
 
     const handle = el("span", "handle", "⋮⋮");
     handle.title = "Drag to move. Drop on the middle of a task to put it inside.";
@@ -215,8 +223,8 @@
     }
     const c = TaskStore.childCount(n);
     const need = c.total - c.na;
-    const count = el("span", "count" + (kids && c.done === need ? " finished" : ""), kids ? `${c.done}/${need}` + (c.na ? ` · ${c.na} N/A` : "") : "");
-    if (kids) count.title = `${c.done} of ${need} sub-tasks done` + (c.na ? `, ${c.na} N/A (not counted)` : "");
+    const count = el("span", "count" + (c.total && c.done === need ? " finished" : ""), c.total ? `${c.done}/${need}` + (c.na ? ` · ${c.na} N/A` : "") : "");
+    if (c.total) count.title = `${c.done} of ${need} sub-tasks done` + (c.na ? `, ${c.na} N/A (not counted)` : "");
 
     const zoom = el("button", "act zoom", "⤢");
     zoom.tabIndex = -1; zoom.title = "Focus on this task (Alt+→)";
@@ -230,11 +238,16 @@
     const tim = el("button", "act tim", "⏱");
     tim.tabIndex = -1; tim.title = "Timer: start one, plan one, or stop it";
     tim.onclick = () => { const r = tim.getBoundingClientRect(); showTimerMenu(r.left, r.bottom + 2, n); };
+    if (n.note) { tim.hidden = true; }
+    const copy = el("button", "act copy", "⧉");
+    copy.tabIndex = -1; copy.title = "Copy this and everything under it (Ctrl+C)";
+    copy.onclick = () => copyItem(n);
     const del = el("button", "act del", "×");
     del.tabIndex = -1; del.title = "Remove task (Delete)";
     del.onclick = () => remove(n.id);
 
-    row.append(...parts, count, zoom, tim, na, add, del);
+    if (n.note) na.hidden = true;
+    row.append(...parts, count, zoom, tim, na, add, copy, del);
     row.onfocus = () => { focusId = n.id; };
     row.onkeydown = e => rowKey(e, n);
     row.oncontextmenu = e => { e.preventDefault(); row.focus(); showMenu(e.clientX, e.clientY, n); };
@@ -311,7 +324,7 @@
     reconcile();
     if (composer && !TaskStore.find(doc, composer.anchorId)) composer = null;
     // keep what is typed in the new-task box and where the keyboard was
-    const oldBox = document.querySelector(".composer input");
+    const oldBox = document.querySelector(".composer textarea");
     const typed = oldBox ? oldBox.value : "";
     const boxFocused = oldBox && document.activeElement === oldBox;
     const rowFocused = !!(document.activeElement && document.activeElement.closest && document.activeElement.closest(".row"));
@@ -359,8 +372,8 @@
       done.forEach(n => appendNode(ulDone, n));
     }
 
-    const box = document.querySelector(".composer input");
-    if (box) { box.value = typed; if (boxFocused || composer.focus) { box.focus(); composer.focus = false; } }
+    const box = document.querySelector(".composer textarea");
+    if (box) { box.value = typed; autoGrow(box); if (boxFocused || composer.focus) { box.focus(); composer.focus = false; } }
     else if (rowFocused && focusId) focusSelected();
   }
   const redraw = () => render(doc);
@@ -368,14 +381,15 @@
   // ---------------- new-task box (inline, below a task or inside it) ----------------
   function composerEl() {
     const li = el("li", "composer");
-    const input = el("input");
-    input.type = "text"; input.autocomplete = "off";
+    const input = el("textarea");
+    input.rows = 1; input.autocomplete = "off";
     input.placeholder = composer.mode === "child" ? "New sub-task…" : "New task…";
-    input.title = "Enter: add (and start the next one) · Tab: make it a sub-task · Shift+Tab: move it out · Esc: close";
+    input.title = "Enter: add (and start the next one) · Shift+Enter: new line · Tab: make it a sub-task · Shift+Tab: move it out · Esc: close";
+    input.oninput = () => autoGrow(input);
     input.onkeydown = composerKey;
     input.onblur = () => setTimeout(() => {
       // clicked elsewhere with nothing typed: close it
-      const box = document.querySelector(".composer input");
+      const box = document.querySelector(".composer textarea");
       if (box && document.activeElement !== box && !box.value.trim()) { composer = null; redraw(); }
     }, 0);
     const ok = el("button", "", "Add");
@@ -407,7 +421,7 @@
     if (!text.trim()) { closeComposer(); return; }
     const { mode, anchorId } = composer;
     const id = TaskStore.newNode("x").id;
-    const box = document.querySelector(".composer input");
+    const box = document.querySelector(".composer textarea");
     if (box) box.value = "";
     composer = { mode: "after", anchorId: id, focus: true };   // the next one goes right below the new task
     const added = await save(d => mode === "child" ? TaskStore.addChild(d, anchorId, text, undefined, id) : TaskStore.addAfter(d, anchorId, text, undefined, id));
@@ -415,7 +429,7 @@
   }
 
   function composerKey(e) {
-    if (e.key === "Enter") { e.preventDefault(); commitComposer(e.target.value); }
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); commitComposer(e.target.value); }
     else if (e.key === "Escape") { e.preventDefault(); closeComposer(); }
     else if (e.key === "Tab") {
       e.preventDefault();
@@ -438,6 +452,7 @@
     const input = $("newTitle"), title = input.value;
     if (!title.trim()) return;
     input.value = "";
+    autoGrow(input);
     const z = zoomId();
     if (z && TaskStore.find(doc, z)) await save(d => TaskStore.addChild(d, z, title));
     else if (mode === "page" && pageIsWeb()) await save(d => TaskStore.addPageTask(d, page.url, title));
@@ -461,7 +476,7 @@
   function startEdit(n, t) {
     if (!t) return;
     editingId = n.id;
-    t.contentEditable = "true";
+    t.contentEditable = "plaintext-only";              // Shift+Enter = new line, Enter = save
     t.focus();
     document.getSelection().selectAllChildren(t);
     let cancelled = false;
@@ -479,11 +494,25 @@
     t.onblur = finish;
     t.onkeydown = e => {
       e.stopPropagation();
-      if (e.key === "Enter") { e.preventDefault(); t.blur(); }
+      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); t.blur(); }
       if (e.key === "Escape") { cancelled = true; t.blur(); }
     };
   }
   const renameRow = n => startEdit(n, rowOf(n.id) && rowOf(n.id).querySelector(".title"));
+
+  // Copies a task and everything under it as plain text (see TaskStore.outlineText).
+  async function copyItem(n) {
+    const f = TaskStore.find(doc, n.id);
+    if (!f) return;
+    const text = TaskStore.outlineText(f.node, settings.copyMarks);
+    try {
+      await navigator.clipboard.writeText(text);
+      const lines = text.split("\n").length;
+      toast(`Copied "${short(f.node.title.split("\n")[0])}"` + (lines > 1 ? ` (${lines} lines)` : ""));
+    } catch (err) {
+      toast("Couldn't copy: " + err.message);
+    }
+  }
 
   // A short message at the bottom, with an Undo button when undo is given.
   function toast(text, undo) {
@@ -518,6 +547,7 @@
   // ---------------- timers ----------------
   // The countdown / waiting / planned chip after a task's title.
   function timerChip(n) {
+    if (n.note) return [];
     const t = n.timer;
     if (t && t.state === "running" && !TaskStore.isClosed(n)) {
       const b = el("button", "tchip");
@@ -612,6 +642,7 @@
     items.forEach(it => {
       const n = it.node;
       const li = el("li", "nrow " + it.state);
+      paintPriority(li, n);
       let chip;
       if (it.state === "ask") {
         chip = el("button", "tchip ask", "⏲ how long?");
@@ -635,7 +666,7 @@
         btns.append(lk);
       }
       const ok = el("button", "", "✓"); ok.title = "Done";
-      ok.onclick = () => act(n, d => TaskTimers.setDone(d, n.id, true));
+      ok.onclick = () => act(n, d => TaskTimers.setDone(d, n.id, true, new Date(), settings.foldDone));
       const sn = el("button", "", "+" + TaskTimers.durLabel(snooze)); sn.title = `Snooze: restart for ${TaskTimers.durLabel(snooze)}`;
       sn.onclick = () => startTimer(n, snooze);
       const st = el("button", "", "■"); st.title = "Stop the timer (the task stays open)";
@@ -692,20 +723,76 @@
     toast("Planned timer saved: " + TaskTimers.planLabel(at) + ". Save the task as a template to keep it there.");
   }
 
-  // ---- settings dialog ----
+  // ---------------- priority ----------------
+  // A task's priority colour: a tinted background and a coloured bar on the left.
+  function paintPriority(elm, n) {
+    const lvl = TaskTimers.priorityOf(settings, n.priority);
+    if (!lvl) return;
+    elm.classList.add("prio");
+    elm.style.setProperty("--prio", lvl.color);
+    elm.dataset.prio = lvl.name;
+  }
+
+  function setPriority(n, level) {
+    act(n, d => TaskStore.setPriority(d, n.id, level));
+  }
+
+  function showPriorityMenu(x, y, n) {
+    const items = [
+      [`Priority of "${short(n.title)}":`, "", false, null],
+      ...settings.priorities.map((l, i) => [(n.priority === l.id ? "✓ " : "") + l.name, i < 9 ? "Alt+" + (i + 1) : "", true, () => setPriority(n, l.id)]),
+      [(n.priority && TaskTimers.priorityOf(settings, n.priority) ? "" : "✓ ") + "None", "Alt+0", true, () => setPriority(n, "")],
+      null,
+      ["Change the levels and colours…", "", true, openSettings]
+    ];
+    openMenu(x, y, items);
+    // colour swatches next to the names
+    [...$("menu").querySelectorAll("button")].slice(0, settings.priorities.length).forEach((b, i) => {
+      const dot = el("i", "swatch"); dot.style.background = settings.priorities[i].color;
+      b.firstChild.prepend(dot);
+    });
+  }
+
+  // ---- settings dialog (tasks, priorities, timers) ----
+  let editLevels = [];
   function openSettings() {
+    $("setFold").checked = settings.foldDone;
+    $("setCopyMarks").checked = settings.copyMarks;
+    editLevels = settings.priorities.map(l => Object.assign({}, l));
+    drawLevels();
     $("setQuick").value = settings.quick;
     $("setSnooze").value = settings.snooze;
     $("setRemind").value = settings.remind;
     $("setDialog").showModal();
   }
+  function drawLevels() {
+    const ul = $("levelList");
+    ul.replaceChildren();
+    editLevels.forEach((l, i) => {
+      const li = el("li");
+      const color = el("input"); color.type = "color"; color.value = l.color; color.title = "Colour";
+      color.oninput = () => { l.color = color.value; };
+      const name = el("input"); name.type = "text"; name.value = l.name; name.placeholder = "Name";
+      name.oninput = () => { l.name = name.value; };
+      const key = el("span", "lkey", i < 9 ? "Alt+" + (i + 1) : "");
+      const up = el("button", "", "↑"); up.title = "Higher"; up.disabled = i === 0;
+      up.onclick = () => { [editLevels[i - 1], editLevels[i]] = [editLevels[i], editLevels[i - 1]]; drawLevels(); };
+      const down = el("button", "", "↓"); down.title = "Lower"; down.disabled = i === editLevels.length - 1;
+      down.onclick = () => { [editLevels[i + 1], editLevels[i]] = [editLevels[i], editLevels[i + 1]]; drawLevels(); };
+      const del = el("button", "", "✕"); del.title = "Remove this level (tasks that have it show no colour)";
+      del.onclick = () => { editLevels.splice(i, 1); drawLevels(); };
+      li.append(color, name, key, up, down, del);
+      ul.append(li);
+    });
+  }
   async function saveSettingsDialog() {
     const quick = $("setQuick").value, snooze = $("setSnooze").value, remind = $("setRemind").value.trim();
+    if (editLevels.some(l => !l.name.trim())) { alert("Priority levels: every level needs a name (or remove it with ✕)."); return; }
     if (!TaskTimers.durationList(quick).length) { alert("Quick timers: type at least one length, like 2, 5, 10m, 30s."); return; }
     if (!(TaskTimers.parseDuration(snooze, false) > 0)) { alert("Snooze: type a length like 5, 10m or 30s."); return; }
     if (!/^\d+(\.\d+)?$/.test(remind)) { alert("Remind again: type a number of minutes (0 = alert only once)."); return; }
     $("setDialog").close();
-    await TaskTimers.saveSettings({ quick, snooze, remind });
+    await TaskTimers.saveSettings({ quick, snooze, remind, foldDone: $("setFold").checked, copyMarks: $("setCopyMarks").checked, priorities: editLevels.map(l => ({ id: l.id, name: l.name.trim(), color: l.color })) });
   }
 
   async function applyTemplate(tpl, parentId = "") {
@@ -802,7 +889,11 @@
     const k = e.key;
     const go = r => { if (r) { e.preventDefault(); r.focus(); r.scrollIntoView({ block: "nearest" }); } };
     const rows = visibleRows(), i = rows.indexOf(e.currentTarget);
-    if (k === "ArrowRight" && e.altKey) { e.preventDefault(); zoomTo(n.id); }
+    if (e.altKey && /^[0-9]$/.test(k)) {                // Alt+1..9: that priority level · Alt+0: none
+      const lvl = k === "0" ? null : settings.priorities[+k - 1];
+      if (k === "0" || lvl) { e.preventDefault(); setPriority(n, lvl ? lvl.id : ""); }
+    }
+    else if (k === "ArrowRight" && e.altKey) { e.preventDefault(); zoomTo(n.id); }
     else if (k === "ArrowLeft" && e.altKey) { e.preventDefault(); zoomOut(); }
     else if (k === "ArrowUp" && e.altKey) { e.preventDefault(); act(n, d => TaskStore.move(d, n.id, -1)); }
     else if (k === "ArrowDown" && e.altKey) { e.preventDefault(); act(n, d => TaskStore.move(d, n.id, 1)); }
@@ -823,11 +914,14 @@
       act(n, d => e.shiftKey ? TaskStore.outdent(d, n.id) : TaskStore.indent(d, n.id));
     }
     else if (k === "Enter" && e.shiftKey) { e.preventDefault(); openComposer("child", n.id); }
-    else if (k === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); act(n, d => TaskTimers.setDone(d, n.id, !n.done)); }
+    else if (k === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); act(n, d => TaskTimers.setDone(d, n.id, !n.done, new Date(), settings.foldDone)); }
     else if (k === "Enter") { e.preventDefault(); openComposer("after", n.id); }
+    else if ((k === "c" || k === "C") && (e.ctrlKey || e.metaKey) && !e.shiftKey && !String(getSelection())) { e.preventDefault(); copyItem(n); }
+    else if ((k === "n" || k === "N") && e.altKey) { e.preventDefault(); act(n, d => TaskStore.setNote(d, n.id, !n.note)); }
+    else if (n.note && (k === " " || (k === "Enter" && (e.ctrlKey || e.metaKey)))) { e.preventDefault(); }   // notes have no done / N/A
     else if (k === " " && e.shiftKey) { e.preventDefault(); toggleNA(n); }
     else if (k === " " && n.condition && !n.answer && !n.cancelled) { e.preventDefault(); act(n, d => TaskStore.answer(d, n.id, "yes")); }
-    else if (k === " " && !n.cancelled) { e.preventDefault(); act(n, d => TaskTimers.setDone(d, n.id, !n.done)); }
+    else if (k === " " && !n.cancelled) { e.preventDefault(); act(n, d => TaskTimers.setDone(d, n.id, !n.done, new Date(), settings.foldDone)); }
     else if (k === "F2") { e.preventDefault(); renameRow(n); }
     else if (k === "Delete") { e.preventDefault(); remove(n.id); }
     else if (k === "ContextMenu" || (k === "F10" && e.shiftKey)) {
@@ -846,12 +940,14 @@
   // ---------------- right-click menu ----------------
   // Done / N/A / condition items, shared by the row and focus-head menus.
   function stateItems(n) {
+    if (n.note) return [["Turn into a task", "Alt+N", true, () => act(n, d => TaskStore.setNote(d, n.id, false))]];
     const out = [];
     if (n.condition && !n.answer && !n.cancelled) out.push(["Yes - this applies (show its steps)", "Space", true, () => act(n, d => TaskStore.answer(d, n.id, "yes"))]);
-    else if (!n.cancelled) out.push([n.done ? "Mark as not done" : "Mark as done", "Space", true, () => act(n, d => TaskTimers.setDone(d, n.id, !n.done))]);
+    else if (!n.cancelled) out.push([n.done ? "Mark as not done" : "Mark as done", "Space", true, () => act(n, d => TaskTimers.setDone(d, n.id, !n.done, new Date(), settings.foldDone))]);
     out.push([n.cancelled ? "Not N/A (open it again)" : "Mark as N/A (not needed)", "Shift+Space", true, () => toggleNA(n)]);
     if (n.condition && n.answer) out.push(["Undo the Yes answer", "", true, () => act(n, d => TaskStore.answer(d, n.id, ""))]);
     out.push([n.condition ? "Not a condition (normal task)" : "Make it a condition (if…)", "", true, () => act(n, d => TaskStore.setCondition(d, n.id, !n.condition))]);
+    out.push(["Turn into a note (not a task)", "Alt+N", true, () => act(n, d => TaskStore.setNote(d, n.id, true))]);
     return out;
   }
 
@@ -870,7 +966,9 @@
       ...stateItems(n),
       ["Rename", "", true, () => startEdit(n, document.querySelector("#focusHead h2"))],
       ["Up one level", "Alt+←", true, zoomOut],
-      ["Timer…", "", true, () => showTimerMenu(x, y, n)],
+      ["Copy (with everything under it)", "", true, () => copyItem(n)],
+      ["Priority…", "", true, () => showPriorityMenu(x, y, n)],
+      ...(n.note ? [] : [["Timer…", "", true, () => showTimerMenu(x, y, n)]]),
       null, ...pageItems,
       null,
       ["Save as template…", "", true, () => saveAsTemplate(n)]
@@ -882,7 +980,9 @@
       null,
       ...stateItems(n),
       ["Rename", "F2", true, () => renameRow(n)],
-      ["Timer…", "", true, () => showTimerMenu(x, y, n)],
+      ["Copy (with everything under it)", "Ctrl+C", true, () => copyItem(n)],
+      ["Priority…", "Alt+1…", true, () => showPriorityMenu(x, y, n)],
+      ...(n.note ? [] : [["Timer…", "", true, () => showTimerMenu(x, y, n)]]),
       null,
       ["Indent (make sub-task)", "Tab", can(TaskStore.indent), () => act(n, d => TaskStore.indent(d, n.id))],
       ["Outdent (move out)", "Shift+Tab", !!p && p.id !== z, () => act(n, d => TaskStore.outdent(d, n.id))],
@@ -974,9 +1074,10 @@
 
   $("addBtn").onclick = addTop;
   $("newTitle").onkeydown = e => {
-    if (e.key === "Enter") addTop();
-    if (e.key === "ArrowDown") { const r = visibleRows()[0]; if (r) { e.preventDefault(); r.focus(); } }
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); addTop(); }
+    if (e.key === "ArrowDown" && !e.target.value.includes("\n")) { const r = visibleRows()[0]; if (r) { e.preventDefault(); r.focus(); } }
   };
+  $("newTitle").oninput = () => autoGrow($("newTitle"));
   $("doneHead").onclick = () => { showDone = !showDone; chrome.storage.local.set({ tasksShowDone: showDone }); redraw(); };
   $("openTab").onclick = () => {
     const z = zoomId();
@@ -999,6 +1100,8 @@
 
   $("tabNext").onclick = () => setMode("next");
   $("setBtn").onclick = openSettings;
+  $("gearBtn").onclick = openSettings;
+  $("levelAdd").onclick = () => { editLevels.push({ id: "p" + Date.now().toString(36), name: "New level", color: "#8e24aa" }); drawLevels(); };
   $("setSave").onclick = saveSettingsDialog;
   $("setCancel").onclick = () => $("setDialog").close();
   $("planAsk").onchange = planAskChanged;

@@ -9,12 +9,18 @@
 // node.timer      a running timer: { state: "running", startedAt, dueAt, seconds, notifiedAt }
 //                 or one waiting for its length: { state: "ask", question, startedAt }
 // A timer ends only when its task is done / N/A (or a branch above it goes N/A), or you stop it.
-// Settings (chrome.storage "taskSettings"): quick timer lengths, snooze length, remind-again interval.
+// Settings (chrome.storage "taskSettings", the Tasks ⚙ Settings window): quick timer lengths, snooze length,
+// remind-again interval, fold-when-done, and the priority levels [{ id, name, color }] (first = highest).
 globalThis.TaskTimers = globalThis.TaskTimers || (() => {
   const Store = globalThis.TaskStore || (typeof require !== "undefined" ? require("./tasks-store.js") : null);
   const STARTS = ["afterPrevious", "manual", "now"];
   const SETTINGS_KEY = "taskSettings";
-  const DEFAULT_SETTINGS = { quick: "2, 5, 10, 15, 30", snooze: "5", remind: "5" };
+  const DEFAULT_PRIORITIES = [
+    { id: "high", name: "High", color: "#e53935" },
+    { id: "medium", name: "Medium", color: "#fb8c00" },
+    { id: "low", name: "Low", color: "#1e88e5" }
+  ];
+  const DEFAULT_SETTINGS = { quick: "2, 5, 10, 15, 30", snooze: "5", remind: "5", foldDone: true, copyMarks: true, priorities: DEFAULT_PRIORITIES };
   const iso = d => new Date(d).toISOString();
 
   // "5" (minutes), "30s", "5m", "1h 30", "1h 30m", "1.5h" -> seconds. With allowClock also "3:30 pm", "15:30",
@@ -142,15 +148,15 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
   function startNextPlanned(doc, id, now, r) {
     const f = Store.find(doc, id);
     if (!f) return;
-    const next = f.list.slice(f.index + 1).find(n => !Store.isClosed(n));
+    const next = f.list.slice(f.index + 1).find(n => !Store.isClosed(n) && !n.note);
     const at = next && normAuto(next.autoTimer);
     if (at && at.start === "afterPrevious") note(r, next.id, startPlanned(doc, next.id, now));
   }
 
   // Done on/off. Done ends its timer and starts the next planned one. -> { started, ask }
-  function setDone(doc, id, done, now = new Date()) {
+  function setDone(doc, id, done, now = new Date(), fold = false) {
     const r = result();
-    if (!Store.setDone(doc, id, done, now) || !done) return r;
+    if (!Store.setDone(doc, id, done, now, fold) || !done) return r;
     stop(doc, id, "done", now);
     startNextPlanned(doc, id, now, r);
     return r;
@@ -223,14 +229,26 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
     });
   }
 
-  const normSettings = s => Object.assign({}, DEFAULT_SETTINGS, s && typeof s === "object" ? s : {});
+  // Any stored value -> complete settings. Priority levels: valid {id, name, color} only, unique ids.
+  function normSettings(s) {
+    const out = Object.assign({}, DEFAULT_SETTINGS, s && typeof s === "object" ? s : {});
+    out.foldDone = out.foldDone !== false;
+    out.copyMarks = out.copyMarks !== false;
+    const seen = new Set();
+    const levels = Array.isArray(out.priorities) ? out.priorities : DEFAULT_PRIORITIES;
+    out.priorities = levels.filter(l => l && typeof l === "object" && String(l.id ?? "").trim() && String(l.name ?? "").trim())
+      .filter(l => !seen.has(l.id) && seen.add(l.id))
+      .map(l => ({ id: String(l.id), name: String(l.name).trim(), color: /^#[0-9a-f]{6}$/i.test(l.color) ? l.color : "#888888" }));
+    return out;
+  }
+  const priorityOf = (settings, id) => (id && settings.priorities.find(l => l.id === id)) || null;
   async function loadSettings() { return normSettings((await chrome.storage.local.get(SETTINGS_KEY))[SETTINGS_KEY]); }
   const saveSettings = s => chrome.storage.local.set({ [SETTINGS_KEY]: normSettings(s) });
 
   return {
     STARTS, SETTINGS_KEY, DEFAULT_SETTINGS, parseDuration, durationList, durLabel, clock, normAuto, planLabel,
     start, askFor, stop, startPlanned, setPlan, setDone, setCancelled, startNowIn, secsLeft, list, pageOf,
-    markNotified, dueAlerts, normSettings, loadSettings, saveSettings
+    markNotified, dueAlerts, normSettings, priorityOf, DEFAULT_PRIORITIES, loadSettings, saveSettings
   };
 })();
 if (typeof module !== "undefined") module.exports = globalThis.TaskTimers;

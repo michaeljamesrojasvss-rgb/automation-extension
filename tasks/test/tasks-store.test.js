@@ -10,7 +10,7 @@ test("a new task gets every key, with the empty ones empty", () => {
   const n = T.addTask(doc, "  Call the provider  ", at("2026-12-20T10:00:00Z"), "a");
   assert.deepEqual(n, {
     id: "a", title: "Call the provider", notes: "", done: false, createdAt: "2026-12-20T10:00:00.000Z", doneAt: "",
-    cancelled: false, cancelledAt: "", condition: false, answer: "",
+    cancelled: false, cancelledAt: "", condition: false, answer: "", priority: "", note: false,
     collapsed: false, children: [], link: null, timer: null, autoTimer: null, askOnDone: null, history: []
   });
 });
@@ -327,4 +327,28 @@ test("normalize: done wins over N/A; bad answers are dropped", () => {
   const a = d.tasks[0];
   assert.equal(a.cancelled, false); assert.equal(a.cancelledAt, "");
   assert.equal(a.answer, ""); assert.equal(a.condition, true);
+});
+
+// ---- fold when done, priority ----
+test("done folds sub-tasks only when asked (the setting), un-done shows them", () => {
+  const doc = outline([["a", [["a1"]]], ["b"]]);
+  T.setDone(doc, "a", true);
+  assert.equal(T.find(doc, "a").node.collapsed, false);
+  T.setDone(doc, "a", false);
+  T.setDone(doc, "a", true, undefined, true);
+  assert.equal(T.find(doc, "a").node.collapsed, true);
+  T.setDone(doc, "a", false, undefined, true);
+  assert.equal(T.find(doc, "a").node.collapsed, false);
+  T.setDone(doc, "b", true, undefined, true);                             // no sub-tasks: nothing to fold
+  assert.equal(T.find(doc, "b").node.collapsed, false);
+});
+
+test("priority is set, cleared and kept through normalize", () => {
+  const doc = outline([["a"]]);
+  T.setPriority(doc, "a", "high");
+  assert.equal(T.find(doc, "a").node.priority, "high");
+  assert.equal(T.normalize(JSON.parse(JSON.stringify(doc))).tasks[0].priority, "high");
+  T.setPriority(doc, "a", "");
+  assert.equal(T.find(doc, "a").node.priority, "");
+  assert.equal(T.normalize({ tasks: [{ id: "x", title: "x", priority: 5 }] }).tasks[0].priority, "");
 });
