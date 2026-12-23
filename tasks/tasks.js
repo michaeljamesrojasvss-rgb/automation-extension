@@ -226,28 +226,26 @@
     const count = el("span", "count" + (c.total && c.done === need ? " finished" : ""), c.total ? `${c.done}/${need}` + (c.na ? ` · ${c.na} N/A` : "") : "");
     if (c.total) count.title = `${c.done} of ${need} sub-tasks done` + (c.na ? `, ${c.na} N/A (not counted)` : "");
 
-    const zoom = el("button", "act zoom", "⤢");
-    zoom.tabIndex = -1; zoom.title = "Focus on this task (Alt+→)";
-    zoom.onclick = () => zoomTo(n.id);
-    const na = el("button", "act natoggle", "⊘");
-    na.tabIndex = -1; na.title = n.cancelled ? "Open it again (Shift+Space)" : "Mark as N/A - not needed (Shift+Space)";
-    na.onclick = () => toggleNA(n);
-    const add = el("button", "act addsub", "+");
-    add.tabIndex = -1; add.title = "Add a sub-task (Shift+Enter)";
-    add.onclick = () => openComposer("child", n.id);
+    // The row's buttons sit in one small bar that floats over the right end of the row and shows only
+    // on hover or when the row is selected, so it never takes width from the text. Everything that used
+    // to be its own button (focus, N/A, add sub-task) is in the ⋯ menu, the same menu as a right-click.
     const tim = el("button", "act tim", "⏱");
     tim.tabIndex = -1; tim.title = "Timer: start one, plan one, or stop it";
     tim.onclick = () => { const r = tim.getBoundingClientRect(); showTimerMenu(r.left, r.bottom + 2, n); };
-    if (n.note) { tim.hidden = true; }
+    if (n.note) tim.hidden = true;
     const copy = el("button", "act copy", "⧉");
     copy.tabIndex = -1; copy.title = "Copy this and everything under it (Ctrl+C)";
     copy.onclick = () => copyItem(n);
     const del = el("button", "act del", "×");
     del.tabIndex = -1; del.title = "Remove task (Delete)";
     del.onclick = () => remove(n.id);
+    const more = el("button", "act more", "⋯");
+    more.tabIndex = -1; more.title = "More: focus, add sub-task, N/A, priority, move… (same as right-click)";
+    more.onclick = () => { row.focus(); const r = more.getBoundingClientRect(); showMenu(r.right - 210, r.bottom + 2, n); };
+    const acts = el("span", "acts");
+    acts.append(tim, copy, del, more);
 
-    if (n.note) na.hidden = true;
-    row.append(...parts, count, zoom, tim, na, add, copy, del);
+    row.append(...parts, count, acts);
     row.onfocus = () => { focusId = n.id; };
     row.onkeydown = e => rowKey(e, n);
     row.oncontextmenu = e => { e.preventDefault(); row.focus(); showMenu(e.clientX, e.clientY, n); };
