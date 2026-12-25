@@ -108,8 +108,8 @@ importScripts("tasks/tasks-store.js", "tasks/timers.js");
     chrome.notifications.clear(nid);
     serial(async () => {
       if (index === 0) {
-        const fold = (await TaskTimers.loadSettings()).foldDone;
-        await TaskStore.mutate(d => TaskTimers.setDone(d, id, true, new Date(), fold));
+        const s = await TaskTimers.loadSettings();
+        await TaskStore.mutate(d => TaskTimers.setDone(d, id, true, new Date(), s.foldDone, s.parentDone));
       }
       else {
         const snoozes = TaskTimers.snoozeList(await TaskTimers.loadSettings());

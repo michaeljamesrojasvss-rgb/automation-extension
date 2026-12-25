@@ -76,13 +76,13 @@ test("done ends the timer and starts the next open task's planned timer (afterPr
   TM.start(doc, "s1", 60, NOW);
   let r = TM.setDone(doc, "s1", true, NOW);
   assert.equal(node(doc, "s1").timer, null);
-  assert.deepEqual(r, { started: ["s2"], ask: [] });
+  assert.deepEqual(r, { started: ["s2"], ask: [], parents: [] });
   assert.equal(node(doc, "s2").timer.dueAt, "2026-12-23T10:05:00.000Z");
   r = TM.setDone(doc, "s2", true, NOW);
-  assert.deepEqual(r, { started: [], ask: [] });                         // s3 is manual
+  assert.deepEqual(r, { started: [], ask: [], parents: [] });                         // s3 is manual
   assert.equal(node(doc, "s3").timer, null);
   r = TM.setDone(doc, "s1", false, NOW);                                  // un-ticking starts nothing
-  assert.deepEqual(r, { started: [], ask: [] });
+  assert.deepEqual(r, { started: [], ask: [], parents: [] });
 });
 
 test("the next task skips closed ones; an ask timer waits for its length", () => {
@@ -93,7 +93,7 @@ test("the next task skips closed ones; an ask timer waits for its length", () =>
   TM.setDone(doc, "s1", true, NOW);                                       // next open one is s2: no plan
   assert.equal(node(doc, "s3").timer, null);
   const r = TM.setCancelled(doc, "s2", true, NOW);                        // N/A counts as closed too
-  assert.deepEqual(r, { started: [], ask: ["s3"] });
+  assert.deepEqual(r, { started: [], ask: ["s3"], parents: [] });
   assert.equal(node(doc, "s3").timer.state, "ask");
   assert.equal(node(doc, "s3").timer.question, "When is the ETA?");
 });
@@ -116,7 +116,7 @@ test("startNowIn starts 'now' planned timers in a new task tree", () => {
     ["b", [["b1", [], { autoTimer: { ask: true, start: "now" } }]], { autoTimer: { duration: "5m" } }]
   ]]]);
   const r = TM.startNowIn(doc, "r", NOW);
-  assert.deepEqual(r, { started: ["a"], ask: ["b1"] });
+  assert.deepEqual(r, { started: ["a"], ask: ["b1"], parents: [] });
   assert.equal(node(doc, "b").timer, null);
 });
 
@@ -209,4 +209,55 @@ test("the single snooze length of older versions joins the default buttons", () 
   assert.equal(TM.normSettings({ snooze: "7" }).snoozes, "1m, 3m, 5m, 7m, 10m");
   assert.equal(TM.normSettings({ snooze: "7", snoozes: "2m" }).snoozes, "2m");
   assert.equal("snooze" in TM.normSettings({ snooze: "7" }), false);
+});
+
+// ---- parent follows its sub-tasks ----
+const up = (doc, id, on = true) => TM.setDone(doc, id, on, NOW, false, true);
+const upNA = (doc, id, on = true) => TM.setCancelled(doc, id, on, NOW, false, true);
+
+test("the last sub-task done marks the parent done, all the way up; re-opening opens them again", () => {
+  const doc = outline([["top", [["mid", [["a"], ["b"], ["memo", [], { note: true }]]]]]]);
+  assert.deepEqual(up(doc, "a").parents, []);
+  assert.equal(node(doc, "mid").done, false);
+  assert.deepEqual(up(doc, "b").parents.map(p => p.id), ["mid", "top"]);
+  assert.equal(node(doc, "mid").done && node(doc, "top").done, true);
+  up(doc, "a", false);
+  assert.equal(node(doc, "mid").done || node(doc, "top").done, false);
+});
+
+test("off: the parent stays as it is", () => {
+  const doc = outline([["p", [["a"]]]]);
+  TM.setDone(doc, "a", true, NOW);
+  assert.equal(node(doc, "p").done, false);
+  assert.equal(TM.normSettings().parentDone, true);
+  assert.equal(TM.normSettings({ parentDone: false }).parentDone, false);
+});
+
+test("N/A counts as finished, but only N/A sub-tasks don't make the parent done", () => {
+  const doc = outline([["p", [["a"], ["b"]]], ["q", [["c"]]]]);
+  up(doc, "a"); upNA(doc, "b");
+  assert.equal(node(doc, "p").done, true);
+  upNA(doc, "b", false);
+  assert.equal(node(doc, "p").done, false);
+  upNA(doc, "c");
+  assert.equal(node(doc, "q").done, false);
+});
+
+test("a parent you marked done yourself with open sub-tasks stays done", () => {
+  const doc = outline([["p", [["a"], ["b"]]]]);
+  up(doc, "a"); up(doc, "p"); up(doc, "a", false);
+  assert.equal(node(doc, "p").done, true);
+});
+
+test("the parent's timer stops, the next planned one starts, and undoParents puts the parent back", () => {
+  const doc = outline([["root", [["p", [["a"]]], ["next", [], { autoTimer: { duration: "5m" } }]]]]);
+  TM.start(doc, "p", 600, NOW);
+  const r = up(doc, "a");
+  assert.equal(node(doc, "p").timer, null);
+  assert.deepEqual(r.started, ["next"]);
+  assert.equal(node(doc, "root").done, false);
+  TM.undoParents(doc, r.parents);
+  assert.equal(node(doc, "p").done, false);
+  assert.equal(node(doc, "p").timer.seconds, 600);
+  assert.equal(node(doc, "a").done, true);
 });

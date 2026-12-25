@@ -176,7 +176,7 @@
     const cb = el("input");
     cb.type = "checkbox"; cb.checked = n.done; cb.tabIndex = -1;
     cb.title = n.done ? "Mark as not done" : "Mark as done";
-    cb.onchange = () => act(n, d => TaskTimers.setDone(d, n.id, cb.checked, new Date(), settings.foldDone));
+    cb.onchange = () => act(n, d => TaskTimers.setDone(d, n.id, cb.checked, new Date(), settings.foldDone, settings.parentDone));
     return cb;
   }
 
@@ -199,8 +199,10 @@
   async function toggleNA(n) {
     const before = TaskStore.stateOf(doc, n.id);
     focusId = n.id;
-    handleAsk(await save(d => TaskTimers.setCancelled(d, n.id, !n.cancelled)));
-    if (!n.cancelled) toast(`"${n.title}" marked N/A`, () => save(d => TaskStore.restoreState(d, n.id, before)));
+    const r = await save(d => TaskTimers.setCancelled(d, n.id, !n.cancelled, new Date(), settings.foldDone, settings.parentDone));
+    handleAsk(r);
+    if (!n.cancelled) toast(`"${n.title}" marked N/A` + (r.parents.length ? `, and ${parentNames(r.parents)} done` : ""),
+      () => save(d => { TaskTimers.undoParents(d, r.parents); return TaskStore.restoreState(d, n.id, before); }));
   }
 
   function nodeEl(n, underNA = false) {
@@ -482,7 +484,14 @@
   }
 
   const toggleCollapsed = n => save(d => TaskStore.setCollapsed(d, n.id, !n.collapsed));
-  const act = (n, fn) => { focusId = n.id; return save(fn).then(r => { handleAsk(r); return r; }); };
+  const act = (n, fn) => { focusId = n.id; return save(fn).then(r => { tellParents(r); handleAsk(r); return r; }); };
+
+  // Says which parents were marked done because their last sub-task was; Undo opens just the parents again.
+  const parentNames = ps => `"${short(ps[0].title.split("\n")[0])}"` + (ps.length > 1 ? ` and ${ps.length - 1} above it` : "");
+  function tellParents(r) {
+    if (!r || !r.parents || !r.parents.length) return;
+    toast(`${parentNames(r.parents)} marked done too: all sub-tasks are finished`, () => save(d => TaskTimers.undoParents(d, r.parents)));
+  }
 
   function startEdit(n, t) {
     if (!t) return;
@@ -687,7 +696,7 @@
         btns.append(lk);
       }
       const ok = el("button", "", "✓"); ok.title = "Done";
-      ok.onclick = () => act(n, d => TaskTimers.setDone(d, n.id, true, new Date(), settings.foldDone));
+      ok.onclick = () => act(n, d => TaskTimers.setDone(d, n.id, true, new Date(), settings.foldDone, settings.parentDone));
       const later = el("div", "nsnooze");
       snoozes.forEach(secs => {
         const b = el("button", "", "+" + TaskTimers.durLabel(secs));
@@ -784,6 +793,7 @@
   let editLevels = [];
   function openSettings() {
     $("setFold").checked = settings.foldDone;
+    $("setParentDone").checked = settings.parentDone;
     $("setCopyMarks").checked = settings.copyMarks;
     editLevels = settings.priorities.map(l => Object.assign({}, l));
     drawLevels();
@@ -829,7 +839,7 @@
     if ($("setEdgeAll").checked && !allSites) alert("Chrome didn't allow all websites, so the Tasks tab stays on the work sites only.");
     $("setDialog").close();
     await TasksEdge.save({ on: $("setEdgeOn").checked, side: $("setEdgeSide").value, allSites });
-    await TaskTimers.saveSettings({ quick, snoozes, remind, foldDone: $("setFold").checked, copyMarks: $("setCopyMarks").checked, priorities: editLevels.map(l => ({ id: l.id, name: l.name.trim(), color: l.color })) });
+    await TaskTimers.saveSettings({ quick, snoozes, remind, foldDone: $("setFold").checked, parentDone: $("setParentDone").checked, copyMarks: $("setCopyMarks").checked, priorities: editLevels.map(l => ({ id: l.id, name: l.name.trim(), color: l.color })) });
   }
 
   async function applyTemplate(tpl, parentId = "") {
@@ -951,14 +961,14 @@
       act(n, d => e.shiftKey ? TaskStore.outdent(d, n.id) : TaskStore.indent(d, n.id));
     }
     else if (k === "Enter" && e.shiftKey) { e.preventDefault(); openComposer("child", n.id); }
-    else if (k === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); act(n, d => TaskTimers.setDone(d, n.id, !n.done, new Date(), settings.foldDone)); }
+    else if (k === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); act(n, d => TaskTimers.setDone(d, n.id, !n.done, new Date(), settings.foldDone, settings.parentDone)); }
     else if (k === "Enter") { e.preventDefault(); openComposer("after", n.id); }
     else if ((k === "c" || k === "C") && (e.ctrlKey || e.metaKey) && !e.shiftKey && !String(getSelection())) { e.preventDefault(); copyItem(n); }
     else if ((k === "n" || k === "N") && e.altKey) { e.preventDefault(); act(n, d => TaskStore.setNote(d, n.id, !n.note)); }
     else if (n.note && (k === " " || (k === "Enter" && (e.ctrlKey || e.metaKey)))) { e.preventDefault(); }   // notes have no done / N/A
     else if (k === " " && e.shiftKey) { e.preventDefault(); toggleNA(n); }
     else if (k === " " && n.condition && !n.answer && !n.cancelled) { e.preventDefault(); act(n, d => TaskStore.answer(d, n.id, "yes")); }
-    else if (k === " " && !n.cancelled) { e.preventDefault(); act(n, d => TaskTimers.setDone(d, n.id, !n.done, new Date(), settings.foldDone)); }
+    else if (k === " " && !n.cancelled) { e.preventDefault(); act(n, d => TaskTimers.setDone(d, n.id, !n.done, new Date(), settings.foldDone, settings.parentDone)); }
     else if (k === "F2") { e.preventDefault(); renameRow(n); }
     else if (k === "Delete") { e.preventDefault(); remove(n.id); }
     else if (k === "ContextMenu" || (k === "F10" && e.shiftKey)) {
@@ -980,7 +990,7 @@
     if (n.note) return [["Turn into a task", "Alt+N", true, () => act(n, d => TaskStore.setNote(d, n.id, false))]];
     const out = [];
     if (n.condition && !n.answer && !n.cancelled) out.push(["Yes - this applies (show its steps)", "Space", true, () => act(n, d => TaskStore.answer(d, n.id, "yes"))]);
-    else if (!n.cancelled) out.push([n.done ? "Mark as not done" : "Mark as done", "Space", true, () => act(n, d => TaskTimers.setDone(d, n.id, !n.done, new Date(), settings.foldDone))]);
+    else if (!n.cancelled) out.push([n.done ? "Mark as not done" : "Mark as done", "Space", true, () => act(n, d => TaskTimers.setDone(d, n.id, !n.done, new Date(), settings.foldDone, settings.parentDone))]);
     out.push([n.cancelled ? "Not N/A (open it again)" : "Mark as N/A (not needed)", "Shift+Space", true, () => toggleNA(n)]);
     if (n.condition && n.answer) out.push(["Undo the Yes answer", "", true, () => act(n, d => TaskStore.answer(d, n.id, ""))]);
     out.push([n.condition ? "Not a condition (normal task)" : "Make it a condition (if…)", "", true, () => act(n, d => TaskStore.setCondition(d, n.id, !n.condition))]);

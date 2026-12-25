@@ -18,7 +18,7 @@
     b.onclick = () => finish(d => TaskTimers.snooze(d, id, secs));
     return b;
   }));
-  $("done").onclick = () => finish(d => TaskTimers.setDone(d, id, true, new Date(), settings.foldDone));
+  $("done").onclick = () => finish(d => TaskTimers.setDone(d, id, true, new Date(), settings.foldDone, settings.parentDone));
   document.addEventListener("keydown", e => { if (e.key === "Escape") window.close(); });
   $("snoozes").firstElementChild.focus();
 })();

@@ -10,7 +10,7 @@
 //                 or one waiting for its length: { state: "ask", question, startedAt }
 // A timer ends only when its task is done / N/A (or a branch above it goes N/A), or you stop it.
 // Settings (chrome.storage "taskSettings", the Tasks ⚙ Settings window): quick timer lengths, snooze lengths,
-// remind-again interval, fold-when-done, and the priority levels [{ id, name, color }] (first = highest).
+// remind-again interval, fold-when-done, parent-done-with-its-sub-tasks, and the priority levels [{ id, name, color }] (first = highest).
 globalThis.TaskTimers = globalThis.TaskTimers || (() => {
   const Store = globalThis.TaskStore || (typeof require !== "undefined" ? require("./tasks-store.js") : null);
   const STARTS = ["afterPrevious", "manual", "now"];
@@ -20,7 +20,7 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
     { id: "medium", name: "Medium", color: "#fb8c00" },
     { id: "low", name: "Low", color: "#1e88e5" }
   ];
-  const DEFAULT_SETTINGS = { quick: "2, 5, 10, 15, 30", snoozes: "1m, 3m, 5m, 10m", remind: "5", foldDone: true, copyMarks: true, priorities: DEFAULT_PRIORITIES };
+  const DEFAULT_SETTINGS = { quick: "2, 5, 10, 15, 30", snoozes: "1m, 3m, 5m, 10m", remind: "5", foldDone: true, parentDone: true, copyMarks: true, priorities: DEFAULT_PRIORITIES };
   const iso = d => new Date(d).toISOString();
 
   // "5" (minutes), "30s", "5m", "1h 30", "1h 30m", "1.5h" -> seconds. With allowClock also "3:30 pm", "15:30",
@@ -148,8 +148,9 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
     return true;
   }
 
-  // What a planned timer start produced: ids started, ids waiting for a length.
-  const result = () => ({ started: [], ask: [] });
+  // What a change produced: ids of planned timers started, ids waiting for a length, and the parents
+  // that were marked done with it ([{ id, title, state, timer }] as they were before, for undoParents).
+  const result = () => ({ started: [], ask: [], parents: [] });
   const note = (r, id, how) => { if (how === "started") r.started.push(id); if (how === "ask") r.ask.push(id); };
 
   // After a task is closed: the next open task below it starts its planned timer, if it starts that way.
@@ -161,23 +162,56 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
     if (at && at.start === "afterPrevious") note(r, next.id, startPlanned(doc, next.id, now));
   }
 
-  // Done on/off. Done ends its timer and starts the next planned one. -> { started, ask }
-  function setDone(doc, id, done, now = new Date(), fold = false) {
+  // ---- a parent follows its sub-tasks (the "parentDone" setting) ----
+  // Every sub-task is done or N/A (notes don't count, and there must be at least one).
+  const finished = n => { const c = Store.childCount(n); return c.total > 0 && c.done + c.na === c.total; };
+
+  // After a task was closed: marks its parent done when that was the last open sub-task, and so on upwards.
+  // Not when every sub-task is N/A (nothing was actually done), nor an unanswered condition.
+  function closeParent(doc, id, now, fold, r) {
+    const p = Store.parentOf(doc, id);
+    if (!p || p.note || Store.isClosed(p) || (p.condition && !p.answer) || !finished(p) || !Store.childCount(p).done) return;
+    r.parents.push({ id: p.id, title: p.title, state: Store.stateOf(doc, p.id), timer: p.timer });
+    const up = setDone(doc, p.id, true, now, fold, true);
+    for (const k of Object.keys(r)) r[k].push(...up[k]);
+  }
+
+  // The done parents above a task whose sub-tasks are all finished: re-opening the task re-opens them.
+  function finishedParents(doc, id) {
+    const out = [];
+    for (let p = Store.parentOf(doc, id); p && p.done && finished(p); p = Store.parentOf(doc, p.id)) out.push(p.id);
+    return out;
+  }
+
+  // Puts back the parents a setDone / setCancelled marked done.
+  function undoParents(doc, parents) {
+    for (const p of parents) if (Store.restoreState(doc, p.id, p.state)) Store.find(doc, p.id).node.timer = p.timer;
+  }
+
+  // Done on/off. Done ends its timer and starts the next planned one.
+  // withParent: its parent follows (see closeParent / finishedParents). -> result()
+  function setDone(doc, id, done, now = new Date(), fold = false, withParent = false) {
     const r = result();
-    if (!Store.setDone(doc, id, done, now, fold) || !done) return r;
+    const reopen = withParent && !done ? finishedParents(doc, id) : [];
+    if (!Store.setDone(doc, id, done, now, fold)) return r;
+    if (!done) { reopen.forEach(p => Store.setDone(doc, p, false, now, fold)); return r; }
     stop(doc, id, "done", now);
     startNextPlanned(doc, id, now, r);
+    if (withParent) closeParent(doc, id, now, fold, r);
     return r;
   }
 
-  // N/A on/off. N/A ends every timer in the branch and starts the next planned one. -> { started, ask }
-  function setCancelled(doc, id, cancelled, now = new Date()) {
+  // N/A on/off. N/A ends every timer in the branch and starts the next planned one. fold, withParent: as setDone. -> result()
+  function setCancelled(doc, id, cancelled, now = new Date(), fold = false, withParent = false) {
     const r = result();
-    if (!Store.setCancelled(doc, id, cancelled, now) || !cancelled) return r;
+    const reopen = withParent && !cancelled ? finishedParents(doc, id) : [];
+    if (!Store.setCancelled(doc, id, cancelled, now)) return r;
+    if (!cancelled) { reopen.forEach(p => Store.setDone(doc, p, false, now, fold)); return r; }
     const f = Store.find(doc, id);
     const walk = n => { stop(doc, n.id, "N/A", now); n.children.forEach(walk); };
     walk(f.node);
     startNextPlanned(doc, id, now, r);
+    if (withParent) closeParent(doc, id, now, fold, r);
     return r;
   }
 
@@ -247,6 +281,7 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
     }
     delete out.snooze;
     out.foldDone = out.foldDone !== false;
+    out.parentDone = out.parentDone !== false;
     out.copyMarks = out.copyMarks !== false;
     const seen = new Set();
     const levels = Array.isArray(out.priorities) ? out.priorities : DEFAULT_PRIORITIES;
@@ -261,7 +296,7 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
 
   return {
     STARTS, SETTINGS_KEY, DEFAULT_SETTINGS, parseDuration, durationList, snoozeList, durLabel, clock, normAuto, planLabel,
-    start, snooze, askFor, stop, startPlanned, setPlan, setDone, setCancelled, startNowIn, secsLeft, list, pageOf,
+    start, snooze, askFor, stop, startPlanned, setPlan, setDone, setCancelled, undoParents, startNowIn, secsLeft, list, pageOf,
     markNotified, dueAlerts, normSettings, priorityOf, DEFAULT_PRIORITIES, loadSettings, saveSettings
   };
 })();
