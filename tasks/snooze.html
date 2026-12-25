@@ -1,0 +1,20 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Snooze</title>
+<style>
+  body{font:13px system-ui,sans-serif;margin:0;padding:14px 16px;color:#222}
+  h1{font-size:15px;margin:0 0 2px;word-break:break-word;white-space:pre-wrap;max-height:60px;overflow:auto}
+  #where{color:#666;font-size:12px;margin-bottom:12px}
+  .btns{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
+  button{font:inherit;padding:7px 14px;cursor:pointer;border:1px solid #0f548c;border-radius:4px;background:#fff;color:#0f548c}
+  .btns button{flex:1 0 auto;background:#0f548c;color:#fff;font-weight:600}
+  button:focus-visible{outline:2px solid #e8710a;outline-offset:1px}
+</style></head>
+<body>
+  <h1 id="title"></h1>
+  <div id="where"></div>
+  <div id="snoozes" class="btns"></div>
+  <button id="done">✓ Done</button>
+  <script src="tasks-store.js"></script>
+  <script src="timers.js"></script>
+  <script src="snooze.js"></script>
+</body></html>

@@ -196,3 +196,17 @@ test("notes are skipped when looking for the next task's planned timer", () => {
   assert.equal(TM.normSettings({}).copyMarks, true);
   assert.equal(TM.normSettings({ copyMarks: false }).copyMarks, false);
 });
+
+test("snooze buttons: default, custom, repeats and unreadable text", () => {
+  const list = s => TM.snoozeList(TM.normSettings(s));
+  assert.deepEqual(list(undefined), [60, 180, 300, 600]);
+  assert.deepEqual(list({ snoozes: "5m, 2s, 3m, 5" }), [300, 2, 180]);
+  assert.deepEqual(list({ snoozes: "abc" }), [60, 180, 300, 600]);
+});
+
+test("the single snooze length of older versions joins the default buttons", () => {
+  assert.equal(TM.normSettings({ snooze: "5" }).snoozes, "1m, 3m, 5m, 10m");
+  assert.equal(TM.normSettings({ snooze: "7" }).snoozes, "1m, 3m, 5m, 7m, 10m");
+  assert.equal(TM.normSettings({ snooze: "7", snoozes: "2m" }).snoozes, "2m");
+  assert.equal("snooze" in TM.normSettings({ snooze: "7" }), false);
+});

@@ -133,6 +133,8 @@
   .npath{color:var(--muted);font-size:11px;margin-top:1px;word-break:break-word}
   .nbtns{flex:none;display:flex;gap:3px}
   .nbtns button{font-size:11.5px;padding:1px 6px;cursor:pointer;border:1px solid #ccc;background:#f6f6f6;border-radius:3px}
+  .nsnooze{display:flex;flex-wrap:wrap;gap:3px;margin-top:4px}
+  .nsnooze button{font-size:11.5px;padding:1px 7px;cursor:pointer;border:1px solid #9fc0dd;background:#eef5fb;color:#0f548c;border-radius:3px}
   .nextfoot{margin-top:10px}
   .nextfoot button{font-size:12px;padding:3px 8px;cursor:pointer;border:1px solid #bbb;background:#f3f3f3;border-radius:3px}
   #planDialog,#setDialog{border:1px solid #ccc;border-radius:6px;padding:14px;width:min(440px,92vw);box-shadow:0 8px 30px rgba(0,0,0,.25)}
@@ -188,7 +190,7 @@
   </div>
   <div id="upnext" hidden>
     <ul id="nextList"></ul>
-    <div class="nextfoot"><button id="setBtn" title="Quick timer lengths, snooze length, reminders, priorities">Settings…</button></div>
+    <div class="nextfoot"><button id="setBtn" title="Quick timer lengths, snooze buttons, reminders, priorities">Settings…</button></div>
   </div>
   <div id="lists">
     <ul id="open"></ul>
@@ -203,7 +205,7 @@
     <b>N/A:</b> ⋯ → Mark as N/A (or <kbd>Shift+Space</kbd>) marks a task as not needed without deleting it: it isn't counted, and its sub-tasks fold away. <b>Conditions:</b> right-click → Make it a condition; it then shows <b>✓ Yes</b> (its steps apply) and <b>N/A</b> (skip the whole branch). Saved in templates too.<br>
     <b>Lines and notes:</b> <kbd>Shift+Enter</kbd> starts a new line while typing. Right-click → Turn into a note (<kbd>Alt+N</kbd>) makes a plain bullet: no tick box, not counted. ⧉ (<kbd>Ctrl+C</kbd>) copies an item with everything under it as text.<br>
     <b>Priority:</b> right-click → Priority, or <kbd>Alt+1</kbd> <kbd>Alt+2</kbd> <kbd>Alt+3</kbd> (<kbd>Alt+0</kbd> none) colours the task; the levels and colours are in ⚙ Settings.<br>
-    <b>Timers:</b> ⏱ on a task starts one (quick lengths, any length, or a time like 3:30 pm); it counts down on the row. When it's due you get a notification with Done / Snooze, and <b>Up next</b> lists overdue timers first. Plan a timer (⏱ → Plan a timer) to have it start by itself when the task above is done or N/A - saved with templates.<br>
+    <b>Timers:</b> ⏱ on a task starts one (quick lengths, any length, or a time like 3:30 pm); it counts down on the row. When it's due you get a notification with Done / Snooze… (pick how long; the lengths are in ⚙ Settings), and <b>Up next</b> lists overdue timers first. Plan a timer (⏱ → Plan a timer) to have it start by itself when the task above is done or N/A - saved with templates.<br>
     <b>Templates:</b> right-click a task → Save as template saves it with all its sub-tasks. Templates ▾ adds one (inside the focused task, as this page's task, or at the top); right-click → Add a template inside puts one under a task.<br>
     <b>Mouse:</b> <b>+</b> adds a sub-task, <b>×</b> removes, ▸/▾ shows or hides sub-tasks, double-click renames, right-click for everything else.<br>
     <b>Keyboard</b> (click a task first): <kbd>↑</kbd><kbd>↓</kbd> move between tasks ·
@@ -248,7 +250,8 @@
     <h4>Timers</h4>
     <label class="frow">Quick timers <input id="setQuick" type="text" placeholder="2, 5, 10, 15, 30"></label>
     <p class="hint">Lengths in the ⏱ menu. Plain numbers are minutes; 30s and 1h also work.</p>
-    <label class="frow">Snooze <input id="setSnooze" type="text" placeholder="5"></label>
+    <label class="frow">Snooze buttons <input id="setSnooze" type="text" placeholder="1m, 3m, 5m, 10m"></label>
+    <p class="hint">One button for each length, in Up next and when you click Snooze… on an alert. For example 30s, 5m, 1h.</p>
     <label class="frow">Remind again every <input id="setRemind" type="text" placeholder="5"> min</label>
     <p class="hint">While a timer is overdue its alert comes back this often (0 = only once).</p>
     <footer><span class="grow"></span><button id="setCancel">Cancel</button><button id="setSave" class="primary">Save</button></footer>

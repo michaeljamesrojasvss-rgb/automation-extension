@@ -659,7 +659,7 @@
       ul.append(el("li", "empty", "No timers. Start one with a task's ⏱ button, or plan them in a template so they start by themselves."));
       return;
     }
-    const snooze = TaskTimers.parseDuration(settings.snooze, false) || 300;
+    const snoozes = TaskTimers.snoozeList(settings);
     items.forEach(it => {
       const n = it.node;
       const li = el("li", "nrow " + it.state);
@@ -688,11 +688,17 @@
       }
       const ok = el("button", "", "✓"); ok.title = "Done";
       ok.onclick = () => act(n, d => TaskTimers.setDone(d, n.id, true, new Date(), settings.foldDone));
-      const sn = el("button", "", "+" + TaskTimers.durLabel(snooze)); sn.title = `Snooze: restart for ${TaskTimers.durLabel(snooze)}`;
-      sn.onclick = () => startTimer(n, snooze);
+      const later = el("div", "nsnooze");
+      snoozes.forEach(secs => {
+        const b = el("button", "", "+" + TaskTimers.durLabel(secs));
+        b.title = `Snooze: restart for ${TaskTimers.durLabel(secs)}`;
+        b.onclick = () => { act(n, d => TaskTimers.snooze(d, n.id, secs)); toast(`"${n.title}" snoozed for ${TaskTimers.durLabel(secs)}`); };
+        later.append(b);
+      });
+      main.append(later);
       const st = el("button", "", "■"); st.title = "Stop the timer (the task stays open)";
       st.onclick = () => act(n, d => TaskTimers.stop(d, n.id, "stopped"));
-      btns.append(ok, sn, st);
+      btns.append(ok, st);
       li.append(chip, main, btns);
       li.oncontextmenu = e => { e.preventDefault(); showTimerMenu(e.clientX, e.clientY, n); };
       ul.append(li);
@@ -782,7 +788,7 @@
     editLevels = settings.priorities.map(l => Object.assign({}, l));
     drawLevels();
     $("setQuick").value = settings.quick;
-    $("setSnooze").value = settings.snooze;
+    $("setSnooze").value = settings.snoozes;
     $("setRemind").value = settings.remind;
     $("setEdgeOn").checked = edge.on;
     $("setEdgeSide").value = edge.side;
@@ -810,10 +816,12 @@
     });
   }
   async function saveSettingsDialog() {
-    const quick = $("setQuick").value, snooze = $("setSnooze").value, remind = $("setRemind").value.trim();
+    const quick = $("setQuick").value, snoozes = $("setSnooze").value.trim(), remind = $("setRemind").value.trim();
     if (editLevels.some(l => !l.name.trim())) { alert("Priority levels: every level needs a name (or remove it with ✕)."); return; }
     if (!TaskTimers.durationList(quick).length) { alert("Quick timers: type at least one length, like 2, 5, 10m, 30s."); return; }
-    if (!(TaskTimers.parseDuration(snooze, false) > 0)) { alert("Snooze: type a length like 5, 10m or 30s."); return; }
+    const snoozeParts = snoozes.split(/[,;]/).map(p => p.trim()).filter(Boolean);
+    const badSnooze = snoozeParts.find(p => !(TaskTimers.parseDuration(p, false) > 0));
+    if (!snoozeParts.length || badSnooze) { alert((badSnooze ? `Snooze buttons: can't read "${badSnooze}". ` : "Snooze buttons: ") + "Type lengths like 1m, 3m, 30s, 1h."); return; }
     if (!/^\d+(\.\d+)?$/.test(remind)) { alert("Remind again: type a number of minutes (0 = alert only once)."); return; }
     let allSites = $("setEdgeAll").checked;
     // asks only if Chrome hasn't allowed it yet; must come straight from the click, so before any other await
@@ -821,7 +829,7 @@
     if ($("setEdgeAll").checked && !allSites) alert("Chrome didn't allow all websites, so the Tasks tab stays on the work sites only.");
     $("setDialog").close();
     await TasksEdge.save({ on: $("setEdgeOn").checked, side: $("setEdgeSide").value, allSites });
-    await TaskTimers.saveSettings({ quick, snooze, remind, foldDone: $("setFold").checked, copyMarks: $("setCopyMarks").checked, priorities: editLevels.map(l => ({ id: l.id, name: l.name.trim(), color: l.color })) });
+    await TaskTimers.saveSettings({ quick, snoozes, remind, foldDone: $("setFold").checked, copyMarks: $("setCopyMarks").checked, priorities: editLevels.map(l => ({ id: l.id, name: l.name.trim(), color: l.color })) });
   }
 
   async function applyTemplate(tpl, parentId = "") {

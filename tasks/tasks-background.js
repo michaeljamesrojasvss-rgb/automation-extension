@@ -1,7 +1,7 @@
 // Tasks in the background:
 // * the keyboard shortcut opens the Tasks side panel
 //   (sidePanel.open must be called straight from the shortcut - no await before it - or Chrome refuses it)
-// * timers: an alarm at each timer's due time, a notification when it's due (Done / Snooze buttons,
+// * timers: an alarm at each timer's due time, a notification when it's due (Done / Snooze buttons - Snooze opens snooze.html with the lengths to pick from;
 //   stays until you act; reminds again every few minutes while overdue - see Settings in Up next),
 //   and the overdue count on the extension icon.
 importScripts("tasks/tasks-store.js", "tasks/timers.js");
@@ -57,7 +57,7 @@ importScripts("tasks/tasks-store.js", "tasks/timers.js");
   }
 
   async function notify(it, settings) {
-    const snooze = TaskTimers.parseDuration(settings.snooze, false);
+    const snoozes = TaskTimers.snoozeList(settings);
     const where = it.path.slice(0, -1).map(n => n.title).join(" › ");
     const late = -it.secs >= 60 ? ` (${TaskTimers.durLabel(-it.secs)} overdue)` : "";
     const opts = {
@@ -65,7 +65,7 @@ importScripts("tasks/tasks-store.js", "tasks/timers.js");
       title: "⏰ " + it.node.title,
       message: (where || "Timer is up") + late,
       contextMessage: "Click to open the task",
-      buttons: [{ title: "✓ Done" }, { title: snooze > 0 ? `Snooze ${TaskTimers.durLabel(snooze)}` : "Snooze" }],
+      buttons: [{ title: "✓ Done" }, { title: snoozes.length > 1 ? "Snooze…" : `Snooze ${TaskTimers.durLabel(snoozes[0])}` }],
       requireInteraction: true, priority: 2, silent: false
     };
     await chrome.notifications.clear(NOTE + it.node.id);
@@ -89,6 +89,16 @@ importScripts("tasks/tasks-store.js", "tasks/timers.js");
     if (a.name === TICK || a.name.startsWith(ALARM)) serial(() => check());
   });
 
+  // The window with the snooze lengths, in the bottom right corner of the browser (near the notification).
+  async function pickSnooze(id) {
+    const url = chrome.runtime.getURL("tasks/snooze.html#" + encodeURIComponent(id));
+    const size = { width: 360, height: 220 };
+    const win = await chrome.windows.getLastFocused().catch(() => null);
+    const at = win && win.width ? { left: win.left + win.width - size.width - 20, top: win.top + win.height - size.height - 20 } : {};
+    const make = pos => chrome.windows.create({ url, type: "popup", focused: true, ...size, ...pos });
+    await make(at).catch(() => make({}));        // Chrome refuses a place that is off the screen
+  }
+
   // ---------------- notification buttons ----------------
   chrome.notifications.onButtonClicked.addListener((nid, index) => {
     if (!nid.startsWith(NOTE)) return;
@@ -100,8 +110,9 @@ importScripts("tasks/tasks-store.js", "tasks/timers.js");
         await TaskStore.mutate(d => TaskTimers.setDone(d, id, true, new Date(), fold));
       }
       else {
-        const secs = TaskTimers.parseDuration((await TaskTimers.loadSettings()).snooze, false);
-        await TaskStore.mutate(d => TaskTimers.start(d, id, secs > 0 ? secs : 300, new Date(), `snoozed ${TaskTimers.durLabel(secs > 0 ? secs : 300)}`));
+        const snoozes = TaskTimers.snoozeList(await TaskTimers.loadSettings());
+        if (snoozes.length > 1) await pickSnooze(id);
+        else await TaskStore.mutate(d => TaskTimers.snooze(d, id, snoozes[0]));
       }
     });
   });
