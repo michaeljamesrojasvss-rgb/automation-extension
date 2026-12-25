@@ -6,7 +6,7 @@
   body.tab{max-width:760px;margin:0 auto;padding:20px 20px 70px}
   header{display:flex;align-items:center;gap:8px;margin-bottom:8px}
   h1{font-size:15px;margin:0;flex:1}
-  header button{font-size:12px;padding:3px 8px;cursor:pointer;border:1px solid #bbb;background:#f3f3f3;border-radius:3px}
+  header button{white-space:nowrap;font-size:12px;padding:3px 8px;cursor:pointer;border:1px solid #bbb;background:#f3f3f3;border-radius:3px}
   #add{display:flex;gap:6px;margin-bottom:10px}
   #newTitle{flex:1;padding:6px 8px;font:inherit;border:1px solid #bbb;border-radius:3px;resize:none;overflow:hidden;line-height:18px}
   #add{align-items:flex-start}
@@ -167,7 +167,8 @@
     <button id="tplBtn" title="Add a ready-made checklist, or save a task as one">Templates ▾</button>
     <button id="gearBtn" title="Settings: priorities, folding, timers">⚙</button>
     <button id="helpBtn" title="Show mouse and keyboard help">?</button>
-    <button id="openTab" title="Open Tasks in a full browser tab">Open in tab ↗</button>
+    <button id="dockBtn" hidden></button>
+    <button id="openTab" title="Open Tasks in a full browser tab">Tab ↗</button>
   </header>
   <nav id="tabs">
     <button id="tabPage">This page</button>
@@ -196,6 +197,7 @@
   </div>
   <div class="hint">Hover a task (or select it) for its buttons: ⏱ timer, ⧉ copy, × remove, ⋯ everything else. Right-click opens the same ⋯ menu. Drag ⋮⋮ to move a task; drop it on the middle of another task to put it inside. Shortcut to open this panel: <span id="keys">not set</span> (change it at chrome://extensions/shortcuts).</div>
   <div id="help" hidden>
+    <b>Auto-hide:</b> on web pages, rest the mouse on the <b>Tasks</b> tab at the edge to slide this out; it hides when you move away, but not while you're typing. <b>📌 Pin</b> keeps it open in the side panel, <b>Unpin</b> goes back. Side and sites are in ⚙ Settings.<br>
     <b>Focus:</b> ⋯ → Focus on this task (or <kbd>Alt+→</kbd>) shows just that task and its sub-tasks; the path at the top or ← (<kbd>Alt+←</kbd>) goes back up.<br>
     <b>Pages:</b> right-click a task → Connect to this page. When you open that page, the side panel switches to <b>This page</b> and shows that task; 🔗 opens the page.<br>
     <b>N/A:</b> ⋯ → Mark as N/A (or <kbd>Shift+Space</kbd>) marks a task as not needed without deleting it: it isn't counted, and its sub-tasks fold away. <b>Conditions:</b> right-click → Make it a condition; it then shows <b>✓ Yes</b> (its steps apply) and <b>N/A</b> (skip the whole branch). Saved in templates too.<br>
@@ -233,6 +235,12 @@
     <h4>Tasks</h4>
     <label class="frow"><input id="setFold" type="checkbox"> Fold a task's sub-tasks away when it's marked done</label>
     <label class="frow"><input id="setCopyMarks" type="checkbox"> Copy (⧉) includes [x] / [ ] / [N/A] marks</label>
+    <h4>Auto-hide tab</h4>
+    <label class="frow"><input id="setEdgeOn" type="checkbox"> Show a Tasks tab at the edge of web pages</label>
+    <p class="hint">Rest the mouse on it to slide Tasks out; move away and it hides. 📌 Pin keeps Tasks open in the side panel.</p>
+    <label class="frow">Side <select id="setEdgeSide"><option value="right">Right</option><option value="left">Left</option></select></label>
+    <label class="frow"><input id="setEdgeAll" type="checkbox"> On all websites, not only the work sites</label>
+    <p class="hint">Chrome asks for permission once. Refresh pages that were already open.</p>
     <h4>Priorities</h4>
     <p class="hint">Highest first. Right-click a task → Priority, or Alt+1, Alt+2… (Alt+0 = none). Templates keep each task's priority.</p>
     <ul id="levelList"></ul>
@@ -261,5 +269,6 @@
   <script src="tasks-store.js"></script>
   <script src="templates-store.js"></script>
   <script src="timers.js"></script>
+  <script src="edge-config.js"></script>
   <script src="tasks.js"></script>
 </body></html>

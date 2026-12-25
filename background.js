@@ -1,4 +1,4 @@
-importScripts("settings.js", "runs.js", "bridge/broker.js", "details.js", "stamp/stamp-config.js", "stamp/stamp-background.js", "tasks/tasks-background.js", "speak/speak-text.js", "speak/speak-background.js");
+importScripts("settings.js", "runs.js", "bridge/broker.js", "details.js", "stamp/stamp-config.js", "stamp/stamp-background.js", "tasks/tasks-background.js", "tasks/edge-background.js", "speak/speak-text.js", "speak/speak-background.js");
 
 // ===================== CONFIG =====================
 const SF_SEARCH_PREFIX = "https://case-snow.lightning.force.com/one/one.app#";

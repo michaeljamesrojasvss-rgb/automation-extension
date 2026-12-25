@@ -1,4 +1,5 @@
-// Tasks page: the same page runs in the side panel and in a full tab (?view=tab).
+// Tasks page: the same page runs in the side panel, in a full tab (?view=tab) and in the auto-hide
+// panel at the edge of a web page (?view=edge, see edge-content.js).
 // All changes go through TaskStore.mutate; every open view redraws from storage changes.
 // Tasks nest without limit. Every action has a mouse way (buttons, drag and drop, right-click)
 // and a keyboard way (on a selected row, see the ? help).
@@ -13,7 +14,9 @@
   const $ = id => document.getElementById(id);
   const OPEN_COMMAND = "open-tasks";             // must match the "commands" key in manifest.json
   const UNDO_MS = 6000;
-  const inTab = new URLSearchParams(location.search).get("view") === "tab";
+  const view = new URLSearchParams(location.search).get("view");
+  const inTab = view === "tab";
+  const inEdge = view === TasksEdge.VIEW;        // drawn over a web page: must not take the keyboard from it
   let showDone = true;
   let doc = TaskStore.newDoc();                  // the last copy drawn
   let editingId = "";                            // don't redraw under the user while they rename
@@ -29,6 +32,7 @@
   let page = { url: "", title: "" };             // the browser tab the side panel follows
   let pageNodeId = "";                           // the task connected to that page
   let winId = null;
+  let ownTabId = null;                           // auto-hide panel only: the browser tab it is drawn in
 
   if (inTab) { document.body.classList.add("tab"); $("openTab").hidden = true; $("tabPage").hidden = true; }
   let settings = TaskTimers.normSettings();
@@ -120,6 +124,14 @@
   }
   async function watchPage() {
     if (inTab) return;
+    if (inEdge) {                                // its own tab, even while another one is in front
+      const own = await chrome.tabs.getCurrent();
+      ownTabId = own.id; winId = own.windowId;
+      chrome.tabs.onUpdated.addListener((id, change, tab) => { if (id === ownTabId && (change.url || change.title)) setPage(tab); });
+      chrome.tabs.onAttached.addListener((id, info) => { if (id === ownTabId) winId = info.newWindowId; });
+      setPage(own);
+      return;
+    }
     winId = (await chrome.windows.getCurrent()).id;
     chrome.tabs.onActivated.addListener(info => { if (info.windowId === winId) refreshPage(); });
     chrome.tabs.onUpdated.addListener((id, change, tab) => {
@@ -324,8 +336,9 @@
     // keep what is typed in the new-task box and where the keyboard was
     const oldBox = document.querySelector(".composer textarea");
     const typed = oldBox ? oldBox.value : "";
-    const boxFocused = oldBox && document.activeElement === oldBox;
-    const rowFocused = !!(document.activeElement && document.activeElement.closest && document.activeElement.closest(".row"));
+    const mayFocus = !inEdge || document.hasFocus();   // a change made elsewhere must not pull the keyboard here
+    const boxFocused = mayFocus && oldBox && document.activeElement === oldBox;
+    const rowFocused = mayFocus && !!(document.activeElement && document.activeElement.closest && document.activeElement.closest(".row"));
 
     drawTabs();
     const next = mode === "next";
@@ -498,13 +511,23 @@
   }
   const renameRow = n => startEdit(n, rowOf(n.id) && rowOf(n.id).querySelector(".title"));
 
+  // Some sites block the clipboard for anything drawn on their pages (the auto-hide panel); this still works there.
+  function copyOldWay(text) {
+    const ta = el("textarea");
+    ta.value = text; ta.style.cssText = "position:fixed;opacity:0";
+    document.body.append(ta); ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove(); focusSelected();
+    return ok;
+  }
+
   // Copies a task and everything under it as plain text (see TaskStore.outlineText).
   async function copyItem(n) {
     const f = TaskStore.find(doc, n.id);
     if (!f) return;
     const text = TaskStore.outlineText(f.node, settings.copyMarks);
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(text).catch(err => { if (!copyOldWay(text)) throw err; });
       const lines = text.split("\n").length;
       toast(`Copied "${short(f.node.title.split("\n")[0])}"` + (lines > 1 ? ` (${lines} lines)` : ""));
     } catch (err) {
@@ -761,6 +784,9 @@
     $("setQuick").value = settings.quick;
     $("setSnooze").value = settings.snooze;
     $("setRemind").value = settings.remind;
+    $("setEdgeOn").checked = edge.on;
+    $("setEdgeSide").value = edge.side;
+    $("setEdgeAll").checked = edge.allSites;
     $("setDialog").showModal();
   }
   function drawLevels() {
@@ -789,7 +815,12 @@
     if (!TaskTimers.durationList(quick).length) { alert("Quick timers: type at least one length, like 2, 5, 10m, 30s."); return; }
     if (!(TaskTimers.parseDuration(snooze, false) > 0)) { alert("Snooze: type a length like 5, 10m or 30s."); return; }
     if (!/^\d+(\.\d+)?$/.test(remind)) { alert("Remind again: type a number of minutes (0 = alert only once)."); return; }
+    let allSites = $("setEdgeAll").checked;
+    // asks only if Chrome hasn't allowed it yet; must come straight from the click, so before any other await
+    if (allSites) allSites = await chrome.permissions.request({ origins: [TasksEdge.ALL_SITES] }).catch(() => false);
+    if ($("setEdgeAll").checked && !allSites) alert("Chrome didn't allow all websites, so the Tasks tab stays on the work sites only.");
     $("setDialog").close();
+    await TasksEdge.save({ on: $("setEdgeOn").checked, side: $("setEdgeSide").value, allSites });
     await TaskTimers.saveSettings({ quick, snooze, remind, foldDone: $("setFold").checked, copyMarks: $("setCopyMarks").checked, priorities: editLevels.map(l => ({ id: l.id, name: l.name.trim(), color: l.color })) });
   }
 
@@ -1111,7 +1142,7 @@
   // A notification was clicked: show that task (after the page switch it may cause).
   const FOCUS_KEY = "tasksFocusRequest";
   const takeFocusRequest = req => {
-    if (!req || Date.now() - req.at > 15000) return;
+    if (inEdge || !req || Date.now() - req.at > 15000) return;
     goPending = { id: req.id, until: Date.now() + 4000 };
     goToTask(req.id);
   };
@@ -1121,15 +1152,65 @@
     if (changes[TaskTimers.SETTINGS_KEY]) { settings = TaskTimers.normSettings(changes[TaskTimers.SETTINGS_KEY].newValue); redraw(); }
   });
 
+  // ---------------- auto-hide / pinned ----------------
+  let edge = TasksEdge.normalize();
+  function drawDockBtn() {
+    const b = $("dockBtn");
+    b.hidden = inTab || (!inEdge && !edge.on);
+    b.textContent = inEdge ? "📌 Pin" : "Unpin";
+    b.title = inEdge ? "Keep Tasks open, in the side panel" : "Close the side panel and use the auto-hide tab at the edge of the page";
+  }
+  $("dockBtn").onclick = () => {
+    if (!inEdge) { window.close(); return; }
+    chrome.sidePanel.open({ windowId: winId })   // straight from the click, or Chrome refuses it
+      .then(() => tellPage({ type: TasksEdge.MSG.HIDE }), err => toast("Couldn't pin: " + err.message));
+  };
+  const tellPage = msg => { if (ownTabId !== null) chrome.tabs.sendMessage(ownTabId, msg, { frameId: 0 }).catch(() => {}); };
+
+  // Tells the page when hiding would interrupt something: a drag, an open menu or dialog, or typing.
+  // An empty box you clicked only counts for a moment, so the panel doesn't stay open after adding a task.
+  const TYPING_GRACE_MS = 2500;
+  function watchBusy() {
+    let last = false, usedAt = 0;
+    for (const ev of ["keydown", "pointerdown"]) document.addEventListener(ev, () => { usedAt = Date.now(); }, true);
+    const isBusy = () => {
+      if (dragId) return true;
+      if (!document.hasFocus()) return false;    // clicked back on the page: free to hide, what was typed is kept
+      if (!$("menu").hidden || document.querySelector("dialog[open]")) return true;
+      const a = document.activeElement;
+      if (a && a.isContentEditable) return true;
+      return !!a && a.tagName === "TEXTAREA" && (!!a.value.trim() || Date.now() - usedAt < TYPING_GRACE_MS);
+    };
+    setInterval(() => { const b = isBusy(); if (b !== last) { last = b; tellPage({ type: TasksEdge.MSG.BUSY, busy: b }); } }, 150);
+  }
+
+  // The docked side panel: pages in this window take their tab away while it is open (while this stays connected).
+  function announceDock() {
+    const ports = new Map();                     // tab id -> port
+    const connect = id => {
+      if (ports.has(id)) return;
+      const port = chrome.tabs.connect(id, { name: TasksEdge.DOCK_PORT, frameId: 0 });
+      ports.set(id, port);
+      port.onDisconnect.addListener(() => { void chrome.runtime.lastError; ports.delete(id); });   // left the page, or no tab script there
+    };
+    chrome.tabs.onActivated.addListener(info => { if (info.windowId === winId) connect(info.tabId); });
+    chrome.tabs.onUpdated.addListener((id, change, tab) => { if (change.status === "complete" && tab.active && tab.windowId === winId) connect(id); });
+    chrome.tabs.query({ active: true, windowId: winId }).then(([tab]) => tab && connect(tab.id));
+  }
+  TasksEdge.onChange(s => { edge = s; drawDockBtn(); });
+
   TaskStore.onChange(render);
   (async () => {
     settings = await TaskTimers.loadSettings();
     const d = await chrome.storage.local.get("tasksShowDone");
     if (d.tasksShowDone === false) showDone = false;
     render(await TaskStore.load());
+    edge = await TasksEdge.load();
+    drawDockBtn();
     showShortcut();
-    $("newTitle").focus();
+    if (!inEdge) $("newTitle").focus();
     await watchPage();
+    if (inEdge) watchBusy(); else if (!inTab) announceDock();
     takeFocusRequest((await chrome.storage.local.get(FOCUS_KEY))[FOCUS_KEY]);
   })();
 })();

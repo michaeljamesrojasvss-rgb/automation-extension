@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "WO Status Checker",
-  "version": "4.4",
-  "description": "Checks WO IDs in ServiceChannel then Salesforce; one-click category/read buttons for the Outlook shared inbox; a Copilot-tab pool that other features can use as an AI API; a one-step timestamp for Salesforce notes; a Tasks list in the side panel with timers; and Read aloud for highlighted text on any page.",
+  "version": "4.5",
+  "description": "Checks WO IDs in ServiceChannel then Salesforce; one-click category/read buttons for the Outlook shared inbox; a Copilot-tab pool that other features can use as an AI API; a one-step timestamp for Salesforce notes; a Tasks list with timers that auto-hides at the edge of the page or docks in the side panel; and Read aloud for highlighted text on any page.",
   "permissions": [
     "tabs",
     "scripting",
@@ -50,7 +50,30 @@
     "default_popup": "popup.html",
     "default_title": "WO Status Checker"
   },
+  "web_accessible_resources": [
+    {
+      "resources": ["tasks/tasks.html"],
+      "matches": ["https://*/*"],
+      "use_dynamic_url": true
+    }
+  ],
   "content_scripts": [
+    {
+      "matches": [
+        "https://www.servicechannel.com/*",
+        "https://*.officetrax.com/*",
+        "https://*.salesforce.com/*",
+        "https://*.force.com/*",
+        "https://outlook.cloud.microsoft/*",
+        "https://outlook.office.com/*",
+        "https://outlook.office365.com/*"
+      ],
+      "js": [
+        "tasks/edge-config.js",
+        "tasks/edge-content.js"
+      ],
+      "run_at": "document_idle"
+    },
     {
       "matches": [
         "https://outlook.cloud.microsoft/*",
