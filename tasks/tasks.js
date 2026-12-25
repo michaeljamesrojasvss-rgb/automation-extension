@@ -1118,7 +1118,8 @@
   $("doneHead").onclick = () => { showDone = !showDone; chrome.storage.local.set({ tasksShowDone: showDone }); redraw(); };
   $("openTab").onclick = () => {
     const z = zoomId();
-    chrome.tabs.create({ url: chrome.runtime.getURL("tasks/tasks.html?view=tab" + (z ? "#" + encodeURIComponent(z) : "")) });
+    // getURL("") + path, not getURL(path): see openInTab in tasks-background.js
+    chrome.tabs.create({ url: chrome.runtime.getURL("") + "tasks/tasks.html?view=tab" + (z ? "#" + encodeURIComponent(z) : "") });
   };
   $("helpBtn").onclick = () => { $("help").hidden = !$("help").hidden; };
   $("tabPage").onclick = () => setMode("page");

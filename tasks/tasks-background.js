@@ -14,7 +14,9 @@ importScripts("tasks/tasks-store.js", "tasks/timers.js");
   const FOCUS_KEY = "tasksFocusRequest";         // asks open Tasks views to show a task
   const ICON = "tasks/timer-128.png";
 
-  const openInTab = (hash = "") => chrome.tabs.create({ url: chrome.runtime.getURL(TAB_URL + hash) });
+  // getURL("") + path: getURL(path) gives the one-session address made for web pages (use_dynamic_url in
+  // manifest.json, for the auto-hide panel), which Chrome refuses to open in a tab.
+  const openInTab = (hash = "") => chrome.tabs.create({ url: chrome.runtime.getURL("") + TAB_URL + hash });
 
   chrome.commands.onCommand.addListener((command, tab) => {
     if (command !== OPEN_COMMAND) return;
