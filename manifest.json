@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "WO Status Checker",
-  "version": "4.10",
-  "description": "Checks WO IDs in ServiceChannel then Salesforce; one-click category/read buttons for the Outlook shared inbox; a Copilot-tab pool that other features can use as an AI API; a one-step timestamp for Salesforce notes; a Tasks list with timers that auto-hides at the edge of the page or docks in the side panel; and Read aloud for highlighted text on any page.",
+  "version": "4.11",
+  "description": "Checks WO IDs in ServiceChannel then Salesforce; one-click category/read buttons for the Outlook shared inbox; a Copilot-tab pool that other features can use as an AI API; a one-step timestamp for Salesforce notes; a Tasks list with timers that auto-hides at the edge of the page or docks in the side panel; Read aloud for highlighted text on any page; and Circle to Copilot: draw a box on a page or on any monitor and ask Copilot about it.",
   "permissions": [
     "tabs",
     "scripting",
@@ -13,7 +13,10 @@
     "contextMenus",
     "sidePanel",
     "notifications",
-    "tts"
+    "tts",
+    "activeTab",
+    "desktopCapture",
+    "system.display"
   ],
   "host_permissions": [
     "https://www.servicechannel.com/*",
@@ -34,6 +37,14 @@
     "open-tasks": {
       "suggested_key": { "default": "Alt+Shift+T" },
       "description": "Open the Tasks side panel"
+    },
+    "circle-copilot": {
+      "suggested_key": { "default": "Alt+Shift+C" },
+      "description": "Circle to Copilot: draw a box on this page and ask Copilot about it"
+    },
+    "circle-screen": {
+      "suggested_key": { "default": "Alt+Shift+S" },
+      "description": "Circle to Copilot on any screen or monitor (pick the screen, then draw a box)"
     }
   },
   "side_panel": {

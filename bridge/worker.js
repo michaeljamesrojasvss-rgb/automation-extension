@@ -68,22 +68,63 @@
   }
 
   // ---------- put the prompt in the box ----------
-  const hasPrompt = text => {
+  const attachCount = () => {
+    const att = document.querySelector(".fai-BebopLiteChatInput__attachments");
+    return att ? att.children.length : 0;
+  };
+  // attBefore: chips already there (pictures) - only a NEW chip can mean the text turned into an attachment
+  const hasPrompt = (text, attBefore = 0) => {
     const have = editorText().length, want = norm(text).length;
     if (have >= Math.min(want, Math.max(1, want * 0.9))) return true;
-    const att = document.querySelector(".fai-BebopLiteChatInput__attachments");
-    return !!(att && att.children.length); // very long pastes can turn into an attachment chip
+    return attachCount() > attBefore; // very long pastes can turn into an attachment chip
   };
-  async function insertText(editor, text) {
+
+  // ---------- attach pictures (Circle to Copilot) ----------
+  function dataUrlToFile(dataUrl, name) {
+    const [head, b64] = dataUrl.split(",");
+    const type = (head.match(/^data:([^;]+)/) || [])[1] || "image/png";
+    const bin = atob(b64), bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new File([bytes], name, { type, lastModified: Date.now() });
+  }
+  const fileList = files => { const dt = new DataTransfer(); files.forEach(f => dt.items.add(f)); return dt; };
+  // Tries the ways a person adds a picture: paste it, then the hidden file input, then drag-and-drop.
+  async function attachImages(editor, images) {
+    const files = images.map((im, i) => dataUrlToFile(im.dataUrl, im.name || `capture-${i + 1}.png`));
+    const before = attachCount();
+    const added = () => attachCount() > before;
+    editor.focus();
+    editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: fileList(files), bubbles: true, cancelable: true }));
+    if (await waitUntil(added, 4000)) return "paste";
+    const input = [...document.querySelectorAll('input[type="file"]')]
+      .find(i => !i.accept || /image|\*|png|jpe?g/i.test(i.accept));
+    if (input) {
+      try { input.files = fileList(files).files; } catch {}
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      if (await waitUntil(added, 6000)) return "file input";
+    }
+    const drop = fileList(files);
+    for (const type of ["dragenter", "dragover", "drop"])
+      editor.dispatchEvent(new DragEvent(type, { dataTransfer: drop, bubbles: true, cancelable: true }));
+    if (await waitUntil(added, 4000)) return "drop";
+    throw new Error("Copilot didn't take the picture");
+  }
+  // a picture uploads before Copilot lets you send: wait for an enabled send button (or no button at all)
+  async function waitUploads(ms = 30000) {
+    await waitUntil(() => { const b = findSendButton(); return !b || (!b.disabled && b.getAttribute("aria-disabled") !== "true"); }, ms);
+  }
+
+  async function insertText(editor, text, attBefore = 0) {
     editor.focus();
     const sel = getSelection(); sel.removeAllRanges();
     const r = document.createRange(); r.selectNodeContents(editor); sel.addRange(r);
     const dt = new DataTransfer(); dt.setData("text/plain", text);
     editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
-    if (await waitUntil(() => hasPrompt(text), 800)) return "paste";
+    if (await waitUntil(() => hasPrompt(text, attBefore), 800)) return "paste";
     log("paste didn't take - using insertText");
     editor.focus(); document.execCommand("selectAll"); document.execCommand("insertText", false, text);
-    if (await waitUntil(() => hasPrompt(text), 800)) return "insertText";
+    if (await waitUntil(() => hasPrompt(text, attBefore), 800)) return "insertText";
     throw new Error("Couldn't type the prompt into Copilot");
   }
   async function submit(editor, before) {
@@ -180,7 +221,7 @@
 
   // ---------- one job ----------
   async function runJob(m) {
-    const job = { id: m.jobId, stream: !!m.stream, aborted: false };
+    const job = { id: m.jobId, stream: !!m.stream, aborted: false, keep: !!m.keep };
     current = job;
     setState("busy");
     const t0 = performance.now();
@@ -189,17 +230,27 @@
       const editor = await waitUntil(getEditor, 8000);
       if (!editor) throw new Error("Copilot's input box wasn't found (signed out?)");
       const before = questionCount();
-      const how = await insertText(editor, m.prompt);
+      let imageDropped = false, how = "";
+      const images = Array.isArray(m.images) ? m.images : [];
+      if (images.length) {
+        try { how = "picture by " + await attachImages(editor, images) + ", "; }
+        catch (e) { imageDropped = true; log("picture not attached - sending text only", e && e.message); }
+      }
+      let prompt = String(m.prompt || "");
+      if (imageDropped) prompt += "\n\n(I tried to attach a screenshot, but it couldn't be attached.)";
+      if (prompt.trim()) how += await insertText(editor, prompt, attachCount());
+      if (images.length && !imageDropped) await waitUploads();
       await submit(editor, before);
       const res = await waitForAnswer(job, before);
-      send({ t: "result", jobId: job.id, ok: true, text: res.text, markdown: res.markdown });
+      send({ t: "result", jobId: job.id, ok: true, text: res.text, markdown: res.markdown, imageDropped });
       log("job done", `${Math.round(performance.now() - t0)}ms via ${how}, ${res.text.length} chars`);
     } catch (e) {
       if (!job.aborted) send({ t: "result", jobId: job.id, ok: false, error: e && e.message || String(e) });
       log("job failed", e && e.message);
     } finally {
       current = null;
-      await resetAndReady();
+      // a lent tab (its own window, Circle to Copilot) keeps the chat on screen and leaves the pool for good
+      if (job.keep) retire(); else await resetAndReady();
     }
   }
 
@@ -220,6 +271,11 @@
     else log("no input box after 30s (signed out or a different page?)", location.href);
   }
   function activate() { if (active) return; active = true; connect(); }
+  function retire() {
+    active = false; clearInterval(hb); hb = null;
+    const p = port; port = null;
+    try { p && p.disconnect(); } catch {}
+  }
 
   try {
     chrome.runtime.onMessage.addListener(m => { if (m && m.cb === "activate") activate(); });

@@ -1,0 +1,55 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Circle to Copilot - pick a screen</title>
+<style>
+  html, body { margin: 0; height: 100%; font: 14px/1.45 system-ui, sans-serif; color: #111827; background: #f5f3ff; overflow: hidden; }
+  #intro { padding: 22px 24px; }
+  #intro h1 { font-size: 17px; margin: 0 0 6px; color: #4c1d95; }
+  #intro p { margin: 0 0 12px; color: #4b5563; }
+  #intro .err { color: #b91c1c; }
+  button { font: 13px system-ui, sans-serif; border-radius: 999px; border: 1px solid #ddd6fe; background: #f5f3ff; color: #4c1d95; padding: 5px 12px; cursor: pointer; }
+  button:hover { background: #ede9fe; }
+  button.main { background: #7c3aed; color: #fff; border-color: #7c3aed; padding: 7px 16px; }
+  #stage { display: none; position: fixed; inset: 0; background: #000; cursor: crosshair; }
+  #stage canvas { position: absolute; }
+  #dim { position: fixed; inset: 0; background: rgba(15,23,42,.28); pointer-events: none; }
+  #box { position: fixed; display: none; border: 2px solid #8b5cf6; border-radius: 6px; box-shadow: 0 0 0 99999px rgba(15,23,42,.35); pointer-events: none; }
+  #hint { position: fixed; left: 50%; top: 16px; transform: translateX(-50%); background: #1e1b4b; color: #fff; font-size: 13px; padding: 8px 14px;
+          border-radius: 999px; box-shadow: 0 4px 16px rgba(0,0,0,.3); pointer-events: none; white-space: nowrap; }
+  #bar { display: none; position: fixed; width: 380px; box-sizing: border-box; background: #fff; border-radius: 12px; box-shadow: 0 8px 30px rgba(0,0,0,.35);
+         padding: 10px; border: 1px solid #ddd6fe; cursor: default; font-size: 13px; }
+  #thumb { max-width: 96px; max-height: 64px; border-radius: 6px; border: 1px solid #e5e7eb; object-fit: contain; background: #f9fafb; }
+  textarea { width: 100%; box-sizing: border-box; margin-top: 8px; resize: none; border: 1px solid #d1d5db; border-radius: 8px; padding: 6px 8px; font: 13px/1.4 system-ui, sans-serif; outline: none; }
+  textarea:focus { border-color: #8b5cf6; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .chips button { font-size: 12px; padding: 4px 10px; }
+  .row { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; gap: 8px; }
+  #msg { color: #6b7280; font-size: 12px; flex: 1; }
+  #msg.err { color: #b91c1c; }
+</style>
+</head>
+<body>
+  <div id="intro">
+    <h1>Circle to Copilot: any screen</h1>
+    <p id="introText">Chrome will ask which screen to share. Each monitor is listed on its own (you can also pick one app window). Nothing is recorded: I take one still picture, then you draw a box on it.</p>
+    <button id="pick" class="main">Pick a screen</button>
+    <button id="cancel">Cancel</button>
+  </div>
+  <div id="stage">
+    <canvas id="frame"></canvas>
+    <div id="dim"></div>
+    <div id="box"></div>
+    <div id="hint">Drag a box around what to ask Copilot about  ·  Esc to cancel</div>
+    <div id="bar">
+      <img id="thumb" alt="Your capture">
+      <textarea id="q" rows="2" placeholder="Ask Copilot about this… (Enter to send; empty = explain it)"></textarea>
+      <div class="chips" id="chips"></div>
+      <div class="row"><div id="msg"></div><button id="barCancel">Cancel</button><button id="send" class="main">Send</button></div>
+    </div>
+  </div>
+  <script src="circle-core.js"></script>
+  <script src="screen.js"></script>
+</body>
+</html>

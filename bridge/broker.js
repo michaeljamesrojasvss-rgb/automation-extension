@@ -26,6 +26,10 @@ const adoptedReady = (chrome.storage.session
 const saveAdopted = () => chrome.storage.session && chrome.storage.session.set({ adopted: [...adopted] });
 
 const workers = new Map();   // tabId -> { port, state, jobId, done, fails, lastMs, since }
+// "Lent" tabs: a pool tab handed to the person in its own window (Circle to Copilot). It leaves the pool for good:
+// the pool opens a fresh tab in its place right away, and the lent tab is never given pool work again.
+const lentTabs = new Set();
+const pendingLend = new Map(); // tabId -> job waiting for that (newly opened) tab's worker to be ready
 const queue = [];            // jobs waiting for a free tab
 const jobs = new Map();      // jobId -> job (queued or running)
 const recent = [];           // recent finished jobs (for the popup)
@@ -145,6 +149,9 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
 });
 chrome.tabs.onRemoved.addListener(tabId => {
   if (adopted.delete(tabId)) saveAdopted();
+  lentTabs.delete(tabId);
+  const pj = pendingLend.get(tabId);
+  if (pj) { pendingLend.delete(tabId); if (jobs.has(pj.jobId)) finishErr(pj, "failed", "The Copilot window was closed"); }
   setTimeout(ensurePool, 600);
 });
 // After the extension is reloaded/updated, Copilot tabs that were already open keep a dead copy of worker.js (Chrome does not
@@ -185,6 +192,7 @@ function enqueue(port, msg) {
   const job = {
     jobId: ++seq, port, reqId: msg.id,
     prompt: String(msg.prompt == null ? "" : msg.prompt),
+    images: cleanImages(msg.images),
     stream: !!o.stream,
     timeoutMs: Math.max(5000, Math.min(600000, Number(o.timeoutMs) || 120000)),
     priority: Number(o.priority) || 0,
@@ -200,12 +208,20 @@ function enqueue(port, msg) {
   dispatch();
 }
 
+// Pictures ride along as data: URLs ({ dataUrl, name }); the worker attaches them to the Copilot message.
+function cleanImages(list) {
+  if (!Array.isArray(list)) return [];
+  return list.filter(im => im && typeof im.dataUrl === "string" && /^data:image\/(png|jpeg|webp);base64,/.test(im.dataUrl))
+    .slice(0, 4).map((im, i) => ({ dataUrl: im.dataUrl, name: String(im.name || `capture-${i + 1}.png`).slice(0, 80) }));
+}
+
+// job.port is a real Port for callers that connected; in-process callers (lend) pass { postMessage(m) } instead.
 function reply(job, m) { try { job.port.postMessage({ id: job.reqId, ...m }); } catch {} }
 
 function dispatch() {
   if (!queue.length) return;
   queue.sort((a, b) => b.priority - a.priority || a.jobId - b.jobId);
-  const ready = [...workers.entries()].filter(([, w]) => w.state === "ready").sort((a, b) => a[1].since - b[1].since);
+  const ready = [...workers.entries()].filter(([id, w]) => w.state === "ready" && !lentTabs.has(id)).sort((a, b) => a[1].since - b[1].since);
   for (const [tabId, w] of ready) {
     if (!queue.length) break;
     const idx = queue.findIndex(j => !j.tried.has(tabId));
@@ -215,10 +231,11 @@ function dispatch() {
 }
 
 function assign(job, tabId, w) {
+  clearTimeout(job.timer);
   w.state = "busy"; w.jobId = job.jobId; w.since = Date.now();
   job.tabId = tabId; job.tries++; job.tried.add(tabId); job.startedAt = Date.now();
   job.timer = setTimeout(() => onTimeout(job), job.timeoutMs);
-  try { w.port.postMessage({ t: "job", jobId: job.jobId, prompt: job.prompt, stream: job.stream }); }
+  try { w.port.postMessage({ t: "job", jobId: job.jobId, prompt: job.prompt, images: job.images, stream: job.stream, keep: !!job.keep }); }
   catch { failOrRetry(job, "Couldn't reach the Copilot tab"); }
   log("bg", "assigned", `#${job.jobId} -> tab ${tabId}`);
 }
@@ -233,7 +250,7 @@ function finishOk(job, m) {
   release(job);
   recent.unshift({ at: Date.now(), ms, queuedMs, chars: (m.text || "").length, ok: true });
   if (recent.length > 30) recent.pop();
-  reply(job, { type: "done", text: m.text, markdown: m.markdown, ms, queuedMs, tabId: job.tabId });
+  reply(job, { type: "done", text: m.text, markdown: m.markdown, ms, queuedMs, tabId: job.tabId, imageDropped: !!m.imageDropped });
 }
 function finishErr(job, code, error) {
   release(job);
@@ -243,7 +260,7 @@ function finishErr(job, code, error) {
 }
 function failOrRetry(job, error) {
   clearTimeout(job.timer); job.timer = null;
-  if (job.tries <= job.retries) {
+  if (job.tries <= job.retries && !job.keep) {
     if ([...workers.keys()].every(id => job.tried.has(id))) job.tried.clear();
     job.tabId = null;
     queue.push(job);
@@ -296,7 +313,12 @@ function onWorkerMsg(tabId, w, m) {
     case "state":
       if (w.state === "busy" && m.state === "ready" && w.jobId && jobs.has(w.jobId)) break; // job still running here
       w.state = m.state; w.since = Date.now();
-      if (m.state === "ready") { w.jobId = null; dispatch(); }
+      if (m.state === "ready") {
+        w.jobId = null;
+        const pj = pendingLend.get(tabId);
+        if (pj) { pendingLend.delete(tabId); if (jobs.has(pj.jobId)) assign(pj, tabId, w); }
+        else dispatch();
+      }
       break;
     case "chunk": {
       const job = jobs.get(m.jobId);
@@ -308,7 +330,7 @@ function onWorkerMsg(tabId, w, m) {
       if (!job) break;
       w.lastMs = Date.now() - job.startedAt;
       w.jobId = null; // this tab is finished with the job either way
-      if (m.ok) { w.done++; finishOk(job, m); }
+      if (m.ok) { w.done++; finishOk(job, m); if (m.imageDropped) log("bg", "picture not accepted, sent text only", `#${job.jobId}`); }
       else { w.fails++; failOrRetry(job, m.error || "Copilot tab error"); }
       break;
     }
@@ -333,7 +355,8 @@ function onCallerPort(port) {
 }
 
 function snapshot() {
-  const ws = [...workers.entries()].map(([tabId, w]) => ({ tabId, state: w.state, done: w.done, fails: w.fails, lastMs: w.lastMs }));
+  const ws = [...workers.entries()].filter(([tabId]) => !lentTabs.has(tabId))
+    .map(([tabId, w]) => ({ tabId, state: w.state, done: w.done, fails: w.fails, lastMs: w.lastMs }));
   const ok = recent.filter(r => r.ok);
   return {
     settings: S, workers: ws,
@@ -350,6 +373,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     await settingsReady;
     if (msg.cb === "whoami") {
+      if (sender.tab && pendingLend.has(sender.tab.id)) return { pool: true, url: S.cbUrl };   // a fresh lent window
+      if (sender.tab && lentTabs.has(sender.tab.id)) return { pool: false };                 // done: it's the person's now
       const ok = sender.tab ? await isPoolTab(sender.tab) : false;
       return { pool: ok && !!S.cbEnabled, url: S.cbUrl };
     }
@@ -371,4 +396,70 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   })().then(sendResponse, e => sendResponse({ error: String(e && e.message || e) }));
   return true;
 });
+
+// ---------------------------------------------------------------- lend: show one Copilot chat in its own window
+// Used by Circle to Copilot (circle/circle-background.js, same service worker, so it calls this directly).
+// Takes a warm, idle pool tab (instant), moves it into its own popup window placed at `place`, and runs the
+// prompt there so the person watches the answer and can keep chatting. The pool refills itself at once, so its
+// size never drops; closing the window just closes that tab. If no pool tab is free (or the pool is off) it
+// opens a new Copilot window instead and runs the prompt once that page is ready.
+//   place: { left, top, width, height } in screen coords (any monitor). Resolves { text, markdown, tabId, windowId, borrowed }.
+async function lend({ prompt, images, place, timeoutMs }) {
+  await settingsReady; await adoptedReady;
+  let resolve, reject;
+  const result = new Promise((res, rej) => { resolve = res; reject = rej; });
+  const port = { postMessage: m => {
+    if (m.type === "done") resolve({ text: m.text, markdown: m.markdown, tabId: m.tabId, imageDropped: m.imageDropped });
+    else if (m.type === "error") reject(Object.assign(new Error(m.error), { code: m.code }));
+  } };
+  const job = {
+    jobId: ++seq, port, reqId: "lend", keep: true,
+    prompt: String(prompt == null ? "" : prompt), images: cleanImages(images), stream: false,
+    timeoutMs: Math.max(30000, Math.min(600000, Number(timeoutMs) || 300000)),
+    priority: 0, retries: 0, tries: 0, tried: new Set(), enqueuedAt: Date.now(), startedAt: 0, tabId: null, timer: null
+  };
+  if (!job.prompt.trim() && !job.images.length) {
+    reject(Object.assign(new Error("Nothing to send"), { code: "empty" }));
+    return { result };
+  }
+  jobs.set(job.jobId, job);
+  const win = { type: "popup", focused: true, ...(place || { width: 480, height: 760 }) };
+  const free = [...workers.entries()]
+    .filter(([id, w]) => w.state === "ready" && !lentTabs.has(id) && !adopted.has(id) && !w.jobId)
+    .sort((a, b) => a[1].since - b[1].since)[0];
+  let windowId, borrowed = false;
+  if (free) {
+    const [tabId, w] = free;
+    lentTabs.add(tabId);                                     // out of the pool before anything else can pick it
+    w.state = "lent";
+    try {
+      const created = await chrome.windows.create({ ...win, tabId });
+      windowId = created.id; borrowed = true;
+      chrome.tabs.update(tabId, { active: true }).catch(() => {});
+      log("bg", "lent pool tab to a window", `tab ${tabId} -> window ${windowId}`);
+      assign(job, tabId, w);
+    } catch (e) {
+      lentTabs.delete(tabId); w.state = "ready";
+      log("bg", "couldn't move pool tab, opening a new window", e && e.message);
+    }
+  }
+  if (!borrowed) {
+    try {
+      const created = await chrome.windows.create({ ...win, url: S.cbUrl || DEFAULTS.cbUrl });
+      windowId = created.id;
+      const tabId = created.tabs && created.tabs[0] && created.tabs[0].id;
+      lentTabs.add(tabId); pendingLend.set(tabId, job);
+      chrome.tabs.update(tabId, { autoDiscardable: false }).catch(() => {});
+      job.timer = setTimeout(() => {
+        if (pendingLend.get(tabId) !== job) return;
+        pendingLend.delete(tabId);
+        finishErr(job, "timeout", "Copilot didn't load in the new window (signed out?)");
+      }, 60000);
+      log("bg", "opened a new Copilot window for a lend", `tab ${tabId}`);
+    } catch (e) { finishErr(job, "failed", "Couldn't open a Copilot window: " + (e && e.message)); }
+  }
+  ensurePool();                                              // refill the pool now, so its size never drops
+  return { windowId, borrowed, result };
+}
+self.CopilotPool = { lend };
 })();
