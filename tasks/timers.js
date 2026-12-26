@@ -1,10 +1,13 @@
 // Task timers. Pure functions on the tasks document (unit-tested in tasks/test/), shared by the
 // Tasks page and the background (alarms, notifications, the overdue badge).
 //
-// node.autoTimer  a planned timer: { seconds, ask, question, start }
+// node.autoTimer  a planned timer: { seconds, ask, question, start, repeat }
 //                   seconds   its length (0 when it asks)
 //                   ask       true: ask "how long?" when it starts (question = what to ask, e.g. "When is the ETA?")
 //                   start     "afterPrevious" when the task above is done or N/A · "manual" · "now" as soon as it's added
+//                   repeat    true: a recurring task - ticking it done finishes this round only: the task stays open,
+//                             its done sub-tasks open again and the planned timer starts again from the tick
+//                             (node.lastRoundAt = when the last round was done). "Done for good" ends it.
 //                 Older / template shapes are accepted: { duration: "5m" }, { minutes: 5 }, { ask, question }.
 // node.timer      a running timer: { state: "running", startedAt, dueAt, seconds, notifiedAt }
 //                 or one waiting for its length: { state: "ask", question, startedAt }
@@ -102,7 +105,7 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
     ask = !!ask;
     const start = STARTS.includes(at.start) ? at.start : "afterPrevious";
     if (!ask && secs <= 0) return null;
-    return { seconds: ask ? 0 : Math.round(secs), ask, question, start };
+    return Object.assign({ seconds: ask ? 0 : Math.round(secs), ask, question, start }, at.repeat ? { repeat: true } : {});
   }
 
   // "5m, after the task above" etc.
@@ -111,8 +114,13 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
     if (!a) return "";
     const what = a.ask ? "asks how long" : durLabel(a.seconds);
     const when = { afterPrevious: "after the task above", manual: "when you start it", now: "when added" }[a.start];
-    return `${what}, ${when}`;
+    return `${what}, ${when}` + (a.repeat ? ", repeats when ticked" : "");
   }
+
+  // A recurring task: its planned timer repeats (notes never do).
+  const isRepeating = n => !!(n && !n.note && !n.done && !n.cancelled && (normAuto(n.autoTimer) || {}).repeat);
+  // "every 15m" / "asks how long each round"
+  const repeatLabel = n => { const a = normAuto(n && n.autoTimer); return !a ? "" : a.ask ? "asks how long each round" : "every " + durLabel(a.seconds); };
 
   const history = (n, kind, what, now) => { n.history.push({ at: iso(now), kind, what }); };
 
@@ -164,7 +172,8 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
 
   // What a change produced: ids of planned timers started, ids waiting for a length, and the parents
   // that were marked done with it ([{ id, title, state, timer }] as they were before, for undoParents).
-  const result = () => ({ started: [], ask: [], parents: [] });
+  // repeated: recurring tasks whose round was done instead ([{ id, title, before }], before = the task as it was, for undoRound).
+  const result = () => ({ started: [], ask: [], parents: [], repeated: [] });
   const note = (r, id, how) => { if (how === "started") r.started.push(id); if (how === "ask") r.ask.push(id); };
 
   // After a task is closed: the next open task below it starts its planned timer, if it starts that way.
@@ -185,6 +194,7 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
   function closeParent(doc, id, now, fold, r) {
     const p = Store.parentOf(doc, id);
     if (!p || p.note || Store.isClosed(p) || (p.condition && !p.answer) || !finished(p) || !Store.childCount(p).done) return;
+    if (isRepeating(p)) { const up = setDone(doc, p.id, true, now, fold, true); for (const k of Object.keys(r)) r[k].push(...up[k]); return; }
     r.parents.push({ id: p.id, title: p.title, state: Store.stateOf(doc, p.id), timer: p.timer });
     const up = setDone(doc, p.id, true, now, fold, true);
     for (const k of Object.keys(r)) r[k].push(...up[k]);
@@ -202,10 +212,64 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
     for (const p of parents) if (Store.restoreState(doc, p.id, p.state)) Store.find(doc, p.id).node.timer = p.timer;
   }
 
-  // Done on/off. Done ends its timer and starts the next planned one.
+  // ---- recurring tasks ----
+  // Ticking a recurring task: this round is done, the task stays open, its done sub-tasks open again,
+  // and its planned timer starts again from now (or asks how long, if it asks).
+  function doRound(doc, id, now, r) {
+    const f = Store.find(doc, id);
+    const n = f.node;
+    r.repeated.push({ id, title: n.title, before: structuredClone(n) });
+    if (n.timer) n.timer = null;
+    const reopen = k => { if (k.done) Object.assign(k, { done: false, doneAt: "" }); k.timer = null; k.children.forEach(reopen); };
+    n.children.forEach(reopen);
+    n.lastRoundAt = iso(now);
+    history(n, "round", "done for this round", now);
+    note(r, id, startPlanned(doc, id, now));
+  }
+
+  // Puts back a recurring task as it was before its round (Undo).
+  function undoRound(doc, rep) {
+    const f = rep && Store.find(doc, rep.id);
+    if (!f) return false;
+    const before = structuredClone(rep.before);
+    Object.keys(f.node).forEach(k => { if (!(k in before)) delete f.node[k]; });
+    Object.assign(f.node, before);
+    return true;
+  }
+
+  // Makes a task recurring with its timer every `seconds` (keeps the plan's start, "when you start it" for a new plan),
+  // and starts the timer now if none is running. Or, with seconds = 0, makes its current plan repeat.
+  function setRepeat(doc, id, seconds, now = new Date()) {
+    const f = Store.find(doc, id);
+    if (!f || f.node.note) return false;
+    const old = normAuto(f.node.autoTimer);
+    if (!(seconds > 0) && !old) return false;
+    f.node.autoTimer = seconds > 0
+      ? { seconds: Math.round(seconds), ask: false, question: "", start: old ? old.start : "manual", repeat: true }
+      : Object.assign(old, { repeat: true });
+    if (Store.isClosed(f.node)) return true;
+    if (!f.node.timer) startPlanned(doc, id, now);
+    return true;
+  }
+
+  // Stops a task repeating; its plan (and any running timer) stays.
+  function stopRepeat(doc, id) {
+    const f = Store.find(doc, id);
+    const a = f && normAuto(f.node.autoTimer);
+    if (!a || !a.repeat) return false;
+    delete a.repeat;
+    f.node.autoTimer = a;
+    return true;
+  }
+
+  // Done on/off. Done ends its timer and starts the next planned one; on a recurring task it does a round instead
+  // (forGood: done for good - it stops repeating and is ticked like any task).
   // withParent: its parent follows (see closeParent / finishedParents). -> result()
-  function setDone(doc, id, done, now = new Date(), fold = false, withParent = false) {
+  function setDone(doc, id, done, now = new Date(), fold = false, withParent = false, forGood = false) {
     const r = result();
+    const f0 = Store.find(doc, id);
+    if (done && f0 && forGood) stopRepeat(doc, id);
+    if (done && f0 && isRepeating(f0.node)) { doRound(doc, id, now, r); return r; }
     const reopen = withParent && !done ? finishedParents(doc, id) : [];
     if (!Store.setDone(doc, id, done, now, fold)) return r;
     if (!done) { reopen.forEach(p => Store.setDone(doc, p, false, now, fold)); return r; }
@@ -312,6 +376,7 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
 
   return {
     STARTS, SETTINGS_KEY, DEFAULT_SETTINGS, parseDuration, durationList, snoozeList, alertButtons, durLabel, clock, normAuto, planLabel,
+    isRepeating, repeatLabel, setRepeat, stopRepeat, undoRound,
     start, snooze, askFor, stop, startPlanned, setPlan, setDone, setCancelled, undoParents, startNowIn, secsLeft, list, pageOf,
     markNotified, dueAlerts, normSettings, priorityOf, DEFAULT_PRIORITIES, loadSettings, saveSettings
   };

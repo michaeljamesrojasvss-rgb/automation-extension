@@ -76,13 +76,13 @@ test("done ends the timer and starts the next open task's planned timer (afterPr
   TM.start(doc, "s1", 60, NOW);
   let r = TM.setDone(doc, "s1", true, NOW);
   assert.equal(node(doc, "s1").timer, null);
-  assert.deepEqual(r, { started: ["s2"], ask: [], parents: [] });
+  assert.deepEqual(r, { started: ["s2"], ask: [], parents: [], repeated: [] });
   assert.equal(node(doc, "s2").timer.dueAt, "2026-12-23T10:05:00.000Z");
   r = TM.setDone(doc, "s2", true, NOW);
-  assert.deepEqual(r, { started: [], ask: [], parents: [] });                         // s3 is manual
+  assert.deepEqual(r, { started: [], ask: [], parents: [], repeated: [] });                         // s3 is manual
   assert.equal(node(doc, "s3").timer, null);
   r = TM.setDone(doc, "s1", false, NOW);                                  // un-ticking starts nothing
-  assert.deepEqual(r, { started: [], ask: [], parents: [] });
+  assert.deepEqual(r, { started: [], ask: [], parents: [], repeated: [] });
 });
 
 test("the next task skips closed ones; an ask timer waits for its length", () => {
@@ -93,7 +93,7 @@ test("the next task skips closed ones; an ask timer waits for its length", () =>
   TM.setDone(doc, "s1", true, NOW);                                       // next open one is s2: no plan
   assert.equal(node(doc, "s3").timer, null);
   const r = TM.setCancelled(doc, "s2", true, NOW);                        // N/A counts as closed too
-  assert.deepEqual(r, { started: [], ask: ["s3"], parents: [] });
+  assert.deepEqual(r, { started: [], ask: ["s3"], parents: [], repeated: [] });
   assert.equal(node(doc, "s3").timer.state, "ask");
   assert.equal(node(doc, "s3").timer.question, "When is the ETA?");
 });
@@ -116,7 +116,7 @@ test("startNowIn starts 'now' planned timers in a new task tree", () => {
     ["b", [["b1", [], { autoTimer: { ask: true, start: "now" } }]], { autoTimer: { duration: "5m" } }]
   ]]]);
   const r = TM.startNowIn(doc, "r", NOW);
-  assert.deepEqual(r, { started: ["a"], ask: ["b1"], parents: [] });
+  assert.deepEqual(r, { started: ["a"], ask: ["b1"], parents: [], repeated: [] });
   assert.equal(node(doc, "b").timer, null);
 });
 
@@ -269,4 +269,93 @@ test("alert buttons: two snoozes by default, or Done and Snooze", () => {
   for (const bad of ["5m", "5m, 5", "1m, 2m, 3m", "x"]) assert.deepEqual(b({ alertSnoozes: bad }).map(x => x.action), [300, 600]);
   assert.deepEqual(b({ alertMode: "done" }).map(x => x.action), ["done", "pick"]);
   assert.deepEqual(b({ alertMode: "done", snoozes: "7m" }).map(x => x.action), ["done", 420]);
+});
+
+// ---- recurring tasks ----
+const LATER = at("2026-12-23T10:16:00Z");
+
+test("normAuto keeps repeat; planLabel says it repeats", () => {
+  assert.deepEqual(TM.normAuto({ duration: "15m", start: "manual", repeat: true }), { seconds: 900, ask: false, question: "", start: "manual", repeat: true });
+  assert.equal(TM.planLabel({ seconds: 900, start: "manual", repeat: true }), "15m, when you start it, repeats when ticked");
+});
+
+test("setRepeat makes a task recurring and starts its timer; stopRepeat keeps the plan", () => {
+  const doc = outline([["a"]]);
+  assert.equal(TM.setRepeat(doc, "a", 0, NOW), false);                    // no plan and no length
+  assert.equal(TM.setRepeat(doc, "a", 900, NOW), true);
+  assert.deepEqual(node(doc, "a").autoTimer, { seconds: 900, ask: false, question: "", start: "manual", repeat: true });
+  assert.equal(node(doc, "a").timer.dueAt, "2026-12-23T10:15:00.000Z");
+  assert.equal(TM.isRepeating(node(doc, "a")), true);
+  assert.equal(TM.repeatLabel(node(doc, "a")), "every 15m");
+  assert.equal(TM.stopRepeat(doc, "a"), true);
+  assert.equal(TM.isRepeating(node(doc, "a")), false);
+  assert.deepEqual(node(doc, "a").autoTimer, { seconds: 900, ask: false, question: "", start: "manual" });
+  assert.ok(node(doc, "a").timer);                                        // the running timer stays
+  assert.equal(TM.setRepeat(doc, "a", 0, NOW), true);                     // the current plan repeats again
+  assert.equal(TM.isRepeating(node(doc, "a")), true);
+});
+
+test("ticking a recurring task: stays open, sub-tasks reopen, timer restarts from the tick, next task untouched", () => {
+  const doc = outline([["p", [
+    ["chk", [["x"], ["y"]], { autoTimer: { seconds: 900, start: "manual", repeat: true } }],
+    ["next", [], { autoTimer: { seconds: 60, start: "afterPrevious" } }]
+  ]]]);
+  TM.setRepeat(doc, "chk", 0, NOW);
+  TM.setDone(doc, "x", true, NOW);
+  TM.setCancelled(doc, "y", true, NOW);
+  const r = TM.setDone(doc, "chk", true, LATER, true, true);
+  const n = node(doc, "chk");
+  assert.equal(n.done, false);
+  assert.equal(n.doneAt, "");
+  assert.equal(n.lastRoundAt, "2026-12-23T10:16:00.000Z");
+  assert.equal(n.timer.dueAt, "2026-12-23T10:31:00.000Z");
+  assert.equal(node(doc, "x").done, false);                               // done sub-tasks open again
+  assert.equal(node(doc, "y").cancelled, true);                           // N/A stays N/A
+  assert.equal(node(doc, "next").timer, null);
+  assert.equal(node(doc, "p").done, false);
+  assert.deepEqual(r.started, ["chk"]);
+  assert.deepEqual(r.repeated.map(x => x.id), ["chk"]);
+  assert.equal(n.history.at(-2).kind, "round");
+  // Undo puts it back as it was
+  assert.equal(TM.undoRound(doc, r.repeated[0]), true);
+  assert.equal(node(doc, "x").done, true);
+  assert.equal(node(doc, "chk").timer.dueAt, "2026-12-23T10:15:00.000Z");
+  assert.equal(node(doc, "chk").lastRoundAt, undefined);
+});
+
+test("a recurring task done for good is ticked like any task and stops repeating", () => {
+  const doc = outline([["p", [
+    ["chk", [], { autoTimer: { seconds: 900, start: "manual", repeat: true } }],
+    ["next", [], { autoTimer: { seconds: 60, start: "afterPrevious" } }]
+  ]]]);
+  TM.setRepeat(doc, "chk", 0, NOW);
+  const r = TM.setDone(doc, "chk", true, LATER, false, false, true);
+  assert.equal(node(doc, "chk").done, true);
+  assert.equal(node(doc, "chk").timer, null);
+  assert.equal(node(doc, "chk").autoTimer.repeat, undefined);
+  assert.deepEqual(r.started, ["next"]);
+  assert.deepEqual(r.repeated, []);
+});
+
+test("an asking recurring plan asks again each round; a recurring parent does a round when its last sub-task is done", () => {
+  const doc = outline([["p", [["s1"], ["s2"]], { autoTimer: { ask: true, question: "Next check?", start: "manual", repeat: true } }]]);
+  const r1 = TM.setDone(doc, "p", true, NOW);
+  assert.deepEqual(r1.ask, ["p"]);
+  assert.equal(node(doc, "p").timer.state, "ask");
+  TM.setDone(doc, "s1", true, NOW, false, true);
+  const r2 = TM.setDone(doc, "s2", true, LATER, false, true);
+  assert.equal(node(doc, "p").done, false);
+  assert.deepEqual(r2.parents, []);
+  assert.deepEqual(r2.repeated.map(x => x.id), ["p"]);
+  assert.equal(node(doc, "s1").done, false);
+  assert.equal(node(doc, "s2").done, false);
+});
+
+test("N/A still closes a recurring task", () => {
+  const doc = outline([["chk", [], { autoTimer: { seconds: 900, start: "manual", repeat: true } }]]);
+  TM.setRepeat(doc, "chk", 0, NOW);
+  TM.setCancelled(doc, "chk", true, LATER);
+  assert.equal(node(doc, "chk").cancelled, true);
+  assert.equal(node(doc, "chk").timer, null);
+  assert.equal(TM.isRepeating(node(doc, "chk")), false);
 });

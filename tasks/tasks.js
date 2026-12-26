@@ -175,7 +175,9 @@
     }
     const cb = el("input");
     cb.type = "checkbox"; cb.checked = n.done; cb.tabIndex = -1;
-    cb.title = n.done ? "Mark as not done" : "Mark as done";
+    cb.title = n.done ? "Mark as not done" : TaskTimers.isRepeating(n)
+      ? `Done for this round: the task stays open and its timer starts again (repeats ${TaskTimers.repeatLabel(n)})`
+      : "Mark as done";
     cb.onchange = () => act(n, d => TaskTimers.setDone(d, n.id, cb.checked, new Date(), settings.foldDone, settings.parentDone));
     return cb;
   }
@@ -192,6 +194,15 @@
       } else out.push(Object.assign(el("span", "tag cond", "if"), { title: "A condition: answer Yes or N/A" }));
     }
     if (n.cancelled) out.push(el("span", "tag na", "N/A"));
+    if (TaskTimers.isRepeating(n)) {
+      const t = el("button", "tag rep", "↻");
+      t.tabIndex = -1;
+      t.title = `Recurring: repeats ${TaskTimers.repeatLabel(n)}. Ticking it starts the timer again.` +
+        (n.lastRoundAt ? `\nLast done at ${new Date(n.lastRoundAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.` : "") +
+        "\nClick for timer options (stop repeating, done for good)";
+      t.onclick = () => { const r = t.getBoundingClientRect(); showTimerMenu(r.left, r.bottom + 2, n); };
+      out.push(t);
+    }
     return out;
   }
 
@@ -484,7 +495,34 @@
   }
 
   const toggleCollapsed = n => save(d => TaskStore.setCollapsed(d, n.id, !n.collapsed));
-  const act = (n, fn) => { focusId = n.id; return save(fn).then(r => { tellParents(r); handleAsk(r); return r; }); };
+  const act = (n, fn) => { focusId = n.id; return save(fn).then(r => { tellParents(r); tellRepeats(r); handleAsk(r); return r; }); };
+
+  // Says a recurring task's round is done and its timer started again; Undo puts it back as it was.
+  function tellRepeats(r) {
+    if (!r || !r.repeated || !r.repeated.length) return;
+    const reps = r.repeated, first = TaskStore.find(doc, reps[0].id);
+    const when = first && first.node.timer && first.node.timer.state === "running" ? `next reminder in ${TaskTimers.durLabel(first.node.timer.seconds)}` : "its timer starts again";
+    toast(`↻ "${short(reps[0].title.split("\n")[0])}" done for this round, ${when}`, () => save(d => { reps.slice().reverse().forEach(x => TaskTimers.undoRound(d, x)); return true; }));
+  }
+
+  // Makes a task recurring: asks how often, starts its timer now if none is running.
+  async function makeRepeat(n) {
+    const a = TaskTimers.normAuto(n.autoTimer);
+    const guess = a && !a.ask ? a.seconds : n.timer && n.timer.seconds > 0 ? n.timer.seconds : 900;
+    let msg = `Repeat "${short(n.title)}" every how long?\nTicking it then starts this timer again (the task stays open). Like 15, 30s, 1h:`;
+    for (;;) {
+      const text = prompt(msg, TaskTimers.durLabel(guess));
+      if (text === null) return;
+      const secs = TaskTimers.parseDuration(text, false);
+      if (secs > 0) {
+        await act(n, d => TaskTimers.setRepeat(d, n.id, secs));
+        toast(`↻ "${short(n.title)}" repeats every ${TaskTimers.durLabel(secs)}: tick it to start the timer again`);
+        return;
+      }
+      msg = `Couldn't read "${text}". Try again - like 15, 30s, 5m or 1h:`;
+    }
+  }
+  const doneForGood = n => act(n, d => TaskTimers.setDone(d, n.id, true, new Date(), settings.foldDone, settings.parentDone, true));
 
   // Says which parents were marked done because their last sub-task was; Undo opens just the parents again.
   const parentNames = ps => `"${short(ps[0].title.split("\n")[0])}"` + (ps.length > 1 ? ` and ${ps.length - 1} above it` : "");
@@ -654,6 +692,11 @@
       null,
       ...(a ? [[`Start its planned timer (${a.ask ? "asks how long" : TaskTimers.durLabel(a.seconds)})`, "", !TaskStore.isClosed(n), () => act(n, d => { if (d && TaskStore.find(d, n.id)) TaskStore.find(d, n.id).node.timer = null; return TaskTimers.startPlanned(d, n.id) === "ask" ? { ask: [n.id] } : null; })]] : []),
       [a ? "Change the planned timer…" : "Plan a timer (for templates)…", "", true, () => openPlan(n)],
+      ...(TaskTimers.isRepeating(n) ? [
+        [`Change how often it repeats (${TaskTimers.repeatLabel(n)})…`, "", true, () => makeRepeat(n)],
+        ["Stop repeating (keep the task open)", "", true, () => { act(n, d => TaskTimers.stopRepeat(d, n.id)); toast(`"${short(n.title)}" no longer repeats`); }],
+        ["Done for good (stop repeating)", "", true, () => doneForGood(n)]
+      ] : TaskStore.isClosed(n) ? [] : [["↻ Repeat: ticking it restarts the timer…", "", true, () => makeRepeat(n)]]),
       ...(t ? [["Stop the timer", "", true, () => act(n, d => TaskTimers.stop(d, n.id, "stopped"))]] : [])
     ];
     openMenu(x, y, items);
@@ -695,7 +738,8 @@
         const lk = el("button", "", "🔗"); lk.title = "Open its page"; lk.onclick = () => openUrl(url);
         btns.append(lk);
       }
-      const ok = el("button", "", "✓"); ok.title = "Done";
+      const ok = el("button", "", TaskTimers.isRepeating(n) ? "✓↻" : "✓");
+      ok.title = TaskTimers.isRepeating(n) ? `Done for this round: the timer starts again (repeats ${TaskTimers.repeatLabel(n)})` : "Done";
       ok.onclick = () => act(n, d => TaskTimers.setDone(d, n.id, true, new Date(), settings.foldDone, settings.parentDone));
       const later = el("div", "nsnooze");
       snoozes.forEach(secs => {
@@ -736,6 +780,7 @@
     $("planTitle").textContent = `Planned timer for "${short(n.title)}"`;
     $("planLen").value = a.ask ? "" : TaskTimers.durLabel(a.seconds);
     $("planAsk").checked = a.ask;
+    $("planRepeat").checked = !!a.repeat;
     $("planQ").value = a.question;
     document.querySelector(`input[name=planStart][value=${a.start}]`).checked = true;
     $("planRemove").hidden = !n.autoTimer;
@@ -752,7 +797,7 @@
     const secs = ask ? 0 : TaskTimers.parseDuration($("planLen").value, false);
     if (!ask && !(secs > 0)) { alert("Type a length like 5, 30s, 5m or 1h 30 - or tick \"Ask how long\"."); return; }
     const start = document.querySelector("input[name=planStart]:checked").value;
-    const at = { seconds: secs, ask, question: $("planQ").value.trim(), start };
+    const at = { seconds: secs, ask, question: $("planQ").value.trim(), start, repeat: $("planRepeat").checked };
     $("planDialog").close();
     focusId = planFor;
     await save(d => TaskTimers.setPlan(d, planFor, at));
@@ -998,6 +1043,10 @@
     if (n.note) return [["Turn into a task", "Alt+N", true, () => act(n, d => TaskStore.setNote(d, n.id, false))]];
     const out = [];
     if (n.condition && !n.answer && !n.cancelled) out.push(["Yes - this applies (show its steps)", "Space", true, () => act(n, d => TaskStore.answer(d, n.id, "yes"))]);
+    else if (TaskTimers.isRepeating(n)) {
+      out.push(["Done for this round (timer starts again)", "Space", true, () => act(n, d => TaskTimers.setDone(d, n.id, true, new Date(), settings.foldDone, settings.parentDone))]);
+      out.push(["Done for good (stop repeating)", "", true, () => doneForGood(n)]);
+    }
     else if (!n.cancelled) out.push([n.done ? "Mark as not done" : "Mark as done", "Space", true, () => act(n, d => TaskTimers.setDone(d, n.id, !n.done, new Date(), settings.foldDone, settings.parentDone))]);
     out.push([n.cancelled ? "Not N/A (open it again)" : "Mark as N/A (not needed)", "Shift+Space", true, () => toggleNA(n)]);
     if (n.condition && n.answer) out.push(["Undo the Yes answer", "", true, () => act(n, d => TaskStore.answer(d, n.id, ""))]);

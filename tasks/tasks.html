@@ -114,6 +114,7 @@
   .tag.na{background:#ececec;color:#666}
   .tag.cond{background:#fff4d6;color:#8a6100}
   .tag.yes{background:#eaf6ee;color:#1f6b33;cursor:pointer}
+  .tag.rep{background:#e8f0fe;color:#1a56b8;cursor:pointer}
   li.na>.row>.title,#focusHead h2.na{color:#999;font-style:italic}
   li.under-na>.row{opacity:.55}
   .count.finished{color:#2a9d4b}
@@ -207,6 +208,7 @@
     <b>Lines and notes:</b> <kbd>Shift+Enter</kbd> starts a new line while typing. Right-click → Turn into a note (<kbd>Alt+N</kbd>) makes a plain bullet: no tick box, not counted. ⧉ (<kbd>Ctrl+C</kbd>) copies an item with everything under it as text.<br>
     <b>Priority:</b> right-click → Priority, or <kbd>Alt+1</kbd> <kbd>Alt+2</kbd> <kbd>Alt+3</kbd> (<kbd>Alt+0</kbd> none) colours the task; the levels and colours are in ⚙ Settings.<br>
     <b>Timers:</b> ⏱ on a task starts one (quick lengths, any length, or a time like 3:30 pm); it counts down on the row. When it's due you get a notification with two snooze buttons, or Done and Snooze… (choose in ⚙ Settings), and <b>Up next</b> lists overdue timers first. Plan a timer (⏱ → Plan a timer) to have it start by itself when the task above is done or N/A - saved with templates.<br>
+    <b>Recurring:</b> ⏱ → <b>↻ Repeat</b> (say how often, like 15) makes a task recurring: ticking it finishes this round only - the task stays open, its sub-tasks open again, and its timer starts again from the tick. ↻ shows on the row; click it to change how often, stop repeating, or mark it <b>Done for good</b>. Undo right after a tick puts it back.<br>
     <b>Templates:</b> right-click a task → Save as template saves it with all its sub-tasks. Templates ▾ adds one (inside the focused task, as this page's task, or at the top); right-click → Add a template inside puts one under a task.<br>
     <b>Mouse:</b> <b>+</b> adds a sub-task, <b>×</b> removes, ▸/▾ shows or hides sub-tasks, double-click renames, right-click for everything else.<br>
     <b>Keyboard</b> (click a task first): <kbd>↑</kbd><kbd>↓</kbd> move between tasks ·
@@ -225,6 +227,7 @@
     <label class="frow">Length <input id="planLen" type="text" placeholder="like 5, 30s, 5m, 1h 30" autocomplete="off"></label>
     <label class="frow"><input id="planAsk" type="checkbox"> Ask how long when it starts (e.g. an ETA)</label>
     <label class="frow" id="planQRow">Question <input id="planQ" type="text" placeholder="When is the provider's ETA?" autocomplete="off"></label>
+    <label class="frow"><input id="planRepeat" type="checkbox"> ↻ Repeat: ticking the task starts this timer again (it stays open until "Done for good")</label>
     <fieldset>
       <legend>Starts</legend>
       <label><input type="radio" name="planStart" value="afterPrevious"> when the task above is done or N/A</label>
