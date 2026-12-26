@@ -261,3 +261,12 @@ test("the parent's timer stops, the next planned one starts, and undoParents put
   assert.equal(node(doc, "p").timer.seconds, 600);
   assert.equal(node(doc, "a").done, true);
 });
+
+test("alert buttons: two snoozes by default, or Done and Snooze", () => {
+  const b = s => TM.alertButtons(TM.normSettings(s));
+  assert.deepEqual(b(), [{ title: "Snooze 5m", action: 300 }, { title: "Snooze 10m", action: 600 }]);
+  assert.deepEqual(b({ alertSnoozes: "2m, 1h" }).map(x => x.action), [120, 3600]);
+  for (const bad of ["5m", "5m, 5", "1m, 2m, 3m", "x"]) assert.deepEqual(b({ alertSnoozes: bad }).map(x => x.action), [300, 600]);
+  assert.deepEqual(b({ alertMode: "done" }).map(x => x.action), ["done", "pick"]);
+  assert.deepEqual(b({ alertMode: "done", snoozes: "7m" }).map(x => x.action), ["done", 420]);
+});

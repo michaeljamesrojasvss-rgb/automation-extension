@@ -799,6 +799,9 @@
     drawLevels();
     $("setQuick").value = settings.quick;
     $("setSnooze").value = settings.snoozes;
+    $("setAlertMode").value = settings.alertMode;
+    $("setAlertSnoozes").value = settings.alertSnoozes;
+    alertModeChanged();
     $("setRemind").value = settings.remind;
     $("setEdgeOn").checked = edge.on;
     $("setEdgeSide").value = edge.side;
@@ -825,6 +828,7 @@
       ul.append(li);
     });
   }
+  const alertModeChanged = () => { $("alertSnoozeRow").hidden = $("setAlertMode").value !== "snooze"; };
   async function saveSettingsDialog() {
     const quick = $("setQuick").value, snoozes = $("setSnooze").value.trim(), remind = $("setRemind").value.trim();
     if (editLevels.some(l => !l.name.trim())) { alert("Priority levels: every level needs a name (or remove it with ✕)."); return; }
@@ -832,6 +836,10 @@
     const snoozeParts = snoozes.split(/[,;]/).map(p => p.trim()).filter(Boolean);
     const badSnooze = snoozeParts.find(p => !(TaskTimers.parseDuration(p, false) > 0));
     if (!snoozeParts.length || badSnooze) { alert((badSnooze ? `Snooze buttons: can't read "${badSnooze}". ` : "Snooze buttons: ") + "Type lengths like 1m, 3m, 30s, 1h."); return; }
+    const alertMode = $("setAlertMode").value, alertParts = $("setAlertSnoozes").value.split(/[,;]/).map(p => TaskTimers.parseDuration(p, false));
+    const alertOk = alertParts.length === 2 && alertParts.every(s => s > 0) && alertParts[0] !== alertParts[1];
+    if (alertMode === "snooze" && !alertOk) { alert("Alert snoozes: type two different lengths, like 5m, 10m."); return; }
+    const alertSnoozes = alertOk ? $("setAlertSnoozes").value : settings.alertSnoozes;
     if (!/^\d+(\.\d+)?$/.test(remind)) { alert("Remind again: type a number of minutes (0 = alert only once)."); return; }
     let allSites = $("setEdgeAll").checked;
     // asks only if Chrome hasn't allowed it yet; must come straight from the click, so before any other await
@@ -839,7 +847,7 @@
     if ($("setEdgeAll").checked && !allSites) alert("Chrome didn't allow all websites, so the Tasks tab stays on the work sites only.");
     $("setDialog").close();
     await TasksEdge.save({ on: $("setEdgeOn").checked, side: $("setEdgeSide").value, allSites });
-    await TaskTimers.saveSettings({ quick, snoozes, remind, foldDone: $("setFold").checked, parentDone: $("setParentDone").checked, copyMarks: $("setCopyMarks").checked, priorities: editLevels.map(l => ({ id: l.id, name: l.name.trim(), color: l.color })) });
+    await TaskTimers.saveSettings({ quick, snoozes, alertMode, alertSnoozes, remind, foldDone: $("setFold").checked, parentDone: $("setParentDone").checked, copyMarks: $("setCopyMarks").checked, priorities: editLevels.map(l => ({ id: l.id, name: l.name.trim(), color: l.color })) });
   }
 
   async function applyTemplate(tpl, parentId = "") {
@@ -1150,6 +1158,7 @@
   $("setBtn").onclick = openSettings;
   $("gearBtn").onclick = openSettings;
   $("levelAdd").onclick = () => { editLevels.push({ id: "p" + Date.now().toString(36), name: "New level", color: "#8e24aa" }); drawLevels(); };
+  $("setAlertMode").onchange = alertModeChanged;
   $("setSave").onclick = saveSettingsDialog;
   $("setCancel").onclick = () => $("setDialog").close();
   $("planAsk").onchange = planAskChanged;

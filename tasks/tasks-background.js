@@ -1,7 +1,7 @@
 // Tasks in the background:
 // * the keyboard shortcut opens the Tasks side panel
 //   (sidePanel.open must be called straight from the shortcut - no await before it - or Chrome refuses it)
-// * timers: an alarm at each timer's due time, a notification when it's due (Done / Snooze buttons - Snooze opens snooze.html with the lengths to pick from;
+// * timers: an alarm at each timer's due time, a notification when it's due (two buttons, chosen in Settings: two snooze lengths, or Done and Snooze… which opens snooze.html;
 //   stays until you act; reminds again every few minutes while overdue - see Settings in Up next),
 //   and the overdue count on the extension icon.
 importScripts("tasks/tasks-store.js", "tasks/timers.js");
@@ -11,6 +11,7 @@ importScripts("tasks/tasks-store.js", "tasks/timers.js");
   const ALARM = "task-timer:";                   // + task id: that timer is due
   const TICK = "task-timer-tick";                // every minute: reminders and the badge
   const NOTE = "task-timer:";                    // notification id + task id
+  const BUTTONS = "taskAlertButtons:";           // + task id (chrome.storage.session): the actions of its alert's buttons
   const FOCUS_KEY = "tasksFocusRequest";         // asks open Tasks views to show a task
   const ICON = "tasks/timer-128.png";
 
@@ -59,17 +60,19 @@ importScripts("tasks/tasks-store.js", "tasks/timers.js");
   }
 
   async function notify(it, settings) {
-    const snoozes = TaskTimers.snoozeList(settings);
+    const buttons = TaskTimers.alertButtons(settings);
     const where = it.path.slice(0, -1).map(n => n.title).join(" › ");
     const late = -it.secs >= 60 ? ` (${TaskTimers.durLabel(-it.secs)} overdue)` : "";
     const opts = {
       type: "basic", iconUrl: chrome.runtime.getURL(ICON),
       title: "⏰ " + it.node.title,
       message: (where || "Timer is up") + late,
-      contextMessage: "Click to open the task",
-      buttons: [{ title: "✓ Done" }, { title: snoozes.length > 1 ? "Snooze…" : `Snooze ${TaskTimers.durLabel(snoozes[0])}` }],
+      contextMessage: settings.alertMode === "snooze" ? "Click to open the task or mark it done" : "Click to open the task",
+      buttons: buttons.map(b => ({ title: b.title })),
       requireInteraction: true, priority: 2, silent: false
     };
+    // what this alert's buttons do, in case the settings change while it is on screen
+    await chrome.storage.session.set({ [BUTTONS + it.node.id]: buttons.map(b => b.action) });
     await chrome.notifications.clear(NOTE + it.node.id);
     await chrome.notifications.create(NOTE + it.node.id, opts);
   }
@@ -107,15 +110,13 @@ importScripts("tasks/tasks-store.js", "tasks/timers.js");
     const id = nid.slice(NOTE.length);
     chrome.notifications.clear(nid);
     serial(async () => {
-      if (index === 0) {
-        const s = await TaskTimers.loadSettings();
-        await TaskStore.mutate(d => TaskTimers.setDone(d, id, true, new Date(), s.foldDone, s.parentDone));
-      }
-      else {
-        const snoozes = TaskTimers.snoozeList(await TaskTimers.loadSettings());
-        if (snoozes.length > 1) await pickSnooze(id);
-        else await TaskStore.mutate(d => TaskTimers.snooze(d, id, snoozes[0]));
-      }
+      const s = await TaskTimers.loadSettings();
+      const shown = (await chrome.storage.session.get(BUTTONS + id))[BUTTONS + id];
+      await chrome.storage.session.remove(BUTTONS + id);
+      const action = (shown || TaskTimers.alertButtons(s).map(b => b.action))[index];
+      if (action === "done") await TaskStore.mutate(d => TaskTimers.setDone(d, id, true, new Date(), s.foldDone, s.parentDone));
+      else if (action === "pick") await pickSnooze(id);
+      else if (action > 0) await TaskStore.mutate(d => TaskTimers.snooze(d, id, action));
     });
   });
 

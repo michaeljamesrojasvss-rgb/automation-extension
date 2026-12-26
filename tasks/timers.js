@@ -9,7 +9,7 @@
 // node.timer      a running timer: { state: "running", startedAt, dueAt, seconds, notifiedAt }
 //                 or one waiting for its length: { state: "ask", question, startedAt }
 // A timer ends only when its task is done / N/A (or a branch above it goes N/A), or you stop it.
-// Settings (chrome.storage "taskSettings", the Tasks ⚙ Settings window): quick timer lengths, snooze lengths,
+// Settings (chrome.storage "taskSettings", the Tasks ⚙ Settings window): quick timer lengths, snooze lengths, the alert's two buttons,
 // remind-again interval, fold-when-done, parent-done-with-its-sub-tasks, and the priority levels [{ id, name, color }] (first = highest).
 globalThis.TaskTimers = globalThis.TaskTimers || (() => {
   const Store = globalThis.TaskStore || (typeof require !== "undefined" ? require("./tasks-store.js") : null);
@@ -20,7 +20,7 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
     { id: "medium", name: "Medium", color: "#fb8c00" },
     { id: "low", name: "Low", color: "#1e88e5" }
   ];
-  const DEFAULT_SETTINGS = { quick: "2, 5, 10, 15, 30", snoozes: "1m, 3m, 5m, 10m", remind: "5", foldDone: true, parentDone: true, copyMarks: true, priorities: DEFAULT_PRIORITIES };
+  const DEFAULT_SETTINGS = { quick: "2, 5, 10, 15, 30", snoozes: "1m, 3m, 5m, 10m", alertMode: "snooze", alertSnoozes: "5m, 10m", remind: "5", foldDone: true, parentDone: true, copyMarks: true, priorities: DEFAULT_PRIORITIES };
   const iso = d => new Date(d).toISOString();
 
   // "5" (minutes), "30s", "5m", "1h 30", "1h 30m", "1.5h" -> seconds. With allowClock also "3:30 pm", "15:30",
@@ -56,6 +56,20 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
   function snoozeList(settings) {
     const secs = [...new Set(durationList(settings.snoozes))];
     return secs.length ? secs : durationList(DEFAULT_SETTINGS.snoozes);
+  }
+
+  // The two buttons on a timer's notification (Chrome allows no more): [{ title, action }], action =
+  // "done", "pick" (choose a length in snooze.html) or a snooze length in seconds.
+  function alertButtons(settings) {
+    const snoozeBtn = secs => ({ title: `Snooze ${durLabel(secs)}`, action: secs });
+    if (settings.alertMode === "snooze") return alertSnoozeList(settings.alertSnoozes).map(snoozeBtn);
+    const list = snoozeList(settings);
+    return [{ title: "✓ Done", action: "done" }, list.length > 1 ? { title: "Snooze…", action: "pick" } : snoozeBtn(list[0])];
+  }
+  // Exactly two different lengths, or the default two.
+  function alertSnoozeList(text) {
+    const secs = [...new Set(durationList(text))];
+    return secs.length === 2 ? secs : durationList(DEFAULT_SETTINGS.alertSnoozes);
   }
 
   // 45 -> "45s", 300 -> "5m", 5400 -> "1h 30m"
@@ -280,6 +294,8 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
       out.snoozes = [...snoozeList(out), old].sort((a, b) => a - b).map(durLabel).join(", ");
     }
     delete out.snooze;
+    out.alertMode = out.alertMode === "done" ? "done" : "snooze";
+    out.alertSnoozes = alertSnoozeList(out.alertSnoozes).map(durLabel).join(", ");
     out.foldDone = out.foldDone !== false;
     out.parentDone = out.parentDone !== false;
     out.copyMarks = out.copyMarks !== false;
@@ -295,7 +311,7 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
   const saveSettings = s => chrome.storage.local.set({ [SETTINGS_KEY]: normSettings(s) });
 
   return {
-    STARTS, SETTINGS_KEY, DEFAULT_SETTINGS, parseDuration, durationList, snoozeList, durLabel, clock, normAuto, planLabel,
+    STARTS, SETTINGS_KEY, DEFAULT_SETTINGS, parseDuration, durationList, snoozeList, alertButtons, durLabel, clock, normAuto, planLabel,
     start, snooze, askFor, stop, startPlanned, setPlan, setDone, setCancelled, undoParents, startNowIn, secsLeft, list, pageOf,
     markNotified, dueAlerts, normSettings, priorityOf, DEFAULT_PRIORITIES, loadSettings, saveSettings
   };
