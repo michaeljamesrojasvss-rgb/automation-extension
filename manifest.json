@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "WO Status Checker",
-  "version": "4.9",
+  "version": "4.10",
   "description": "Checks WO IDs in ServiceChannel then Salesforce; one-click category/read buttons for the Outlook shared inbox; a Copilot-tab pool that other features can use as an AI API; a one-step timestamp for Salesforce notes; a Tasks list with timers that auto-hides at the edge of the page or docks in the side panel; and Read aloud for highlighted text on any page.",
   "permissions": [
     "tabs",

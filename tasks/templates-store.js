@@ -3,7 +3,8 @@
 //   { templates: [ { id, name, steps: [step, ...] } ] }
 //   step: { title, notes?, note?: true (a plain bullet), priority?: "<level id>", condition?: true, children?: [step], timer?: {...}, askWhenDone?: {question, label, required} }
 //   condition: an "if" step - shown with Yes / N/A buttons; Yes opens its sub-tasks, N/A cancels the branch.
-// A template's steps become the sub-tasks of one new task. "timer" and "askWhenDone" are kept as they are
+// A template's steps become the sub-tasks of one new task, which remembers the template's id (node.template),
+// so the template can later be updated from that task ("Update template from this task"). "timer" and "askWhenDone" are kept as they are
 // (in the task's autoTimer / askOnDone) for the timer phase to use.
 // Templates shipped in tasks/task-templates.default.json are added once each (by id); deleting one keeps it deleted.
 // The functions above "storage" are pure and unit-tested in tasks/test/.
@@ -73,6 +74,7 @@ globalThis.TaskTemplates = globalThis.TaskTemplates || (() => {
       return n;
     };
     const root = Store.newNode(String(title || "").trim() || tpl.name, now);
+    root.template = tpl.id;
     root.children = tpl.steps.map(make);
     return root;
   }
@@ -86,6 +88,26 @@ globalThis.TaskTemplates = globalThis.TaskTemplates || (() => {
     d.templates[d.templates.indexOf(old)] = Object.assign({}, tpl, { id: old.id });
     return "replaced";
   }
+
+  // Replaces the steps of the template with this id by the task's current steps. The template keeps its id and name.
+  // Only that one template changes. Returns a copy of the template as it was (for undo), or null if it's gone.
+  function updateFrom(d, id, node) {
+    const t = d.templates.find(x => x.id === id);
+    if (!t || !node) return null;
+    const before = structuredClone(t);
+    t.steps = fromNode(node, t.name, t.id).steps;
+    return before;
+  }
+
+  // Puts a template back as it was (undo of updateFrom). Re-adds it if it was deleted meanwhile.
+  function restore(d, before) {
+    const i = d.templates.findIndex(x => x.id === before.id);
+    if (i >= 0) d.templates[i] = structuredClone(before);
+    else d.templates.push(structuredClone(before));
+  }
+
+  // Number of steps in a template, at every level.
+  const countSteps = steps => (steps || []).reduce((n, s) => n + 1 + countSteps(s.children), 0);
 
   function rename(d, id, name) {
     const t = d.templates.find(x => x.id === id), clean = String(name ?? "").trim();
@@ -145,6 +167,6 @@ globalThis.TaskTemplates = globalThis.TaskTemplates || (() => {
     });
   }
 
-  return { STORAGE_KEY, normalize, fromNode, toNode, byName, put, rename, remove, importInto, mergeDefaults, load, save, mutate, onChange };
+  return { STORAGE_KEY, normalize, fromNode, toNode, byName, put, updateFrom, restore, countSteps, rename, remove, importInto, mergeDefaults, load, save, mutate, onChange };
 })();
 if (typeof module !== "undefined") module.exports = globalThis.TaskTemplates;

@@ -209,7 +209,7 @@
     <b>Priority:</b> right-click → Priority, or <kbd>Alt+1</kbd> <kbd>Alt+2</kbd> <kbd>Alt+3</kbd> (<kbd>Alt+0</kbd> none) colours the task; the levels and colours are in ⚙ Settings.<br>
     <b>Timers:</b> ⏱ on a task starts one (quick lengths, any length, or a time like 3:30 pm); it counts down on the row. When it's due you get a notification with two snooze buttons, or Done and Snooze… (choose in ⚙ Settings), and <b>Up next</b> lists overdue timers first. Plan a timer (⏱ → Plan a timer) to have it start by itself when the task above is done or N/A - saved with templates.<br>
     <b>Recurring:</b> ⏱ → <b>↻ Repeat</b> (say how often, like 15) makes a task recurring: ticking it finishes this round only - the task stays open, its sub-tasks open again, and its timer starts again from the tick. ↻ shows on the row; click it to change how often, stop repeating, or mark it <b>Done for good</b>. Undo right after a tick puts it back.<br>
-    <b>Templates:</b> right-click a task → Save as template saves it with all its sub-tasks. Templates ▾ adds one (inside the focused task, as this page's task, or at the top); right-click → Add a template inside puts one under a task.<br>
+    <b>Templates:</b> right-click a task → Save as template saves it with all its sub-tasks. Templates ▾ adds one (inside the focused task, as this page's task, or at the top); right-click → Add a template inside puts one under a task. A task added from a template has right-click → Update template from this task, which replaces that template's steps with the task's current ones.<br>
     <b>Mouse:</b> <b>+</b> adds a sub-task, <b>×</b> removes, ▸/▾ shows or hides sub-tasks, double-click renames, right-click for everything else.<br>
     <b>Keyboard</b> (click a task first): <kbd>↑</kbd><kbd>↓</kbd> move between tasks ·
     <kbd>Enter</kbd> new task below · <kbd>Shift+Enter</kbd> new sub-task ·
@@ -266,7 +266,7 @@
   </dialog>
   <dialog id="tplDialog">
     <h3>Templates</h3>
-    <p class="hint">To make one: build the checklist as a task with sub-tasks, then right-click it → Save as template. Saving again with the same name replaces it.</p>
+    <p class="hint">To make one: build the checklist as a task with sub-tasks, then right-click it → Save as template. Saving again with the same name replaces it, and so does right-click → Update template on a task added from it.</p>
     <ul id="tplList"></ul>
     <footer>
       <button id="tplImport" title="Add templates from a .json file (also the Caption Companion's task-templates.json)">Import file…</button>

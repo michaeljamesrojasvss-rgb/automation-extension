@@ -141,3 +141,45 @@ test("templates keep each task's priority", () => {
   assert.equal(n.children[0].priority, "high");
   assert.equal(n.children[1].priority, "");
 });
+
+test("a task added from a template remembers it; the id survives a save and reload", () => {
+  const tpl = TT.normalize({ templates: [{ id: "snow", name: "Snow", steps: [{ title: "s", children: [{ title: "t" }] }] }] }).templates[0];
+  const n = TT.toNode(tpl, "Case 9 | Salesforce");
+  assert.equal(n.template, "snow");
+  assert.equal(n.children[0].template, "");          // only the task itself, not its steps
+  const doc = T.newDoc();
+  T.addNode(doc, n);
+  assert.equal(T.normalize(JSON.parse(JSON.stringify(doc))).tasks[0].template, "snow");
+  assert.equal(T.normalize({ tasks: [{ title: "old", template: 5 }] }).tasks[0].template, "");
+});
+
+test("updateFrom replaces only that template's steps, keeps its id and name; restore undoes it", () => {
+  const d = TT.normalize({ templates: [
+    { id: "snow", name: "Snow", steps: [{ title: "old step" }] },
+    { id: "other", name: "Other", steps: [{ title: "keep me" }] }
+  ] });
+  const n = TT.toNode(d.templates[0], "Case 9");
+  n.children[0].title = "new step";
+  n.children[0].done = true;
+  T.addNode(T.newDoc(), n);
+  const extra = T.newNode("added later");
+  extra.notes = "call first";
+  n.children.push(extra);
+  const before = TT.updateFrom(d, "snow", n);
+  assert.deepEqual(before, { id: "snow", name: "Snow", steps: [{ title: "old step" }] });
+  assert.deepEqual(d.templates[0], { id: "snow", name: "Snow", steps: [{ title: "new step" }, { title: "added later", notes: "call first" }] });
+  assert.deepEqual(d.templates[1].steps, [{ title: "keep me" }]);
+  assert.equal(TT.countSteps(d.templates[0].steps), 2);
+  TT.restore(d, before);
+  assert.deepEqual(d.templates[0].steps, [{ title: "old step" }]);
+  // a deleted template can't be updated; restore puts a deleted one back
+  TT.remove(d, "snow");
+  assert.equal(TT.updateFrom(d, "snow", n), null);
+  TT.restore(d, before);
+  assert.ok(d.templates.some(t => t.id === "snow"));
+});
+
+test("countSteps counts every level", () => {
+  assert.equal(TT.countSteps([{ title: "a", children: [{ title: "b" }, { title: "c", children: [{ title: "d" }] }] }]), 4);
+  assert.equal(TT.countSteps(undefined), 0);
+});
