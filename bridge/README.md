@@ -24,7 +24,7 @@ const { json } = await CopilotBridge.askJSON('Reply ONLY with JSON like {"action
 Errors carry `err.code`: `disabled` (pool off), `timeout`, `failed`, `empty`.
 
 Pictures: the broker accepts `images: [{ dataUrl, name }]` on a job (PNG/JPEG/WebP data URLs, up to 4); the worker pastes them
-into Copilot before the text. If Copilot won't take them, the text still goes and the result has `imageDropped: true`.
+into Copilot right after the text and sends as soon as the upload finishes. If Copilot won't take them, the text still goes and the result has `imageDropped: true`.
 
 Lend (background only): `self.CopilotPool.lend({ prompt, images, place })` moves an idle pool tab into its own window at `place`
 and runs the prompt there so the person sees the chat (used by Circle to Copilot, see circle/README.md). The tab leaves the pool;

@@ -88,31 +88,60 @@
     return new File([bytes], name, { type, lastModified: Date.now() });
   }
   const fileList = files => { const dt = new DataTransfer(); files.forEach(f => dt.items.add(f)); return dt; };
+  // Anything in the chat box area that looks like an attached file: Copilot's chip list, picture previews, file cards.
+  // Counted broadly on purpose: v4.11 only counted one class name, missed the real chip, and then sat through every
+  // fallback (about 14 seconds) before typing the question.
+  function attachSignal(editor) {
+    const area = (editor && (editor.closest(".fai-BebopLiteChatInput") || editor.closest("form"))) ||
+      document.querySelector(".fai-BebopLiteChatInput") || null;
+    if (!area) return attachCount();
+    return attachCount() + area.querySelectorAll(
+      'img, [class*="ttachment"], [data-testid*="ttachment"], [data-testid*="file" i], [class*="FileCard"], [aria-label*="ttachment" i], [aria-label*="image" i]'
+    ).length;
+  }
+  function caretToEnd(editor) {
+    editor.focus();
+    const sel = getSelection(); sel.removeAllRanges();
+    const r = document.createRange(); r.selectNodeContents(editor); r.collapse(false); sel.addRange(r);
+  }
   // Tries the ways a person adds a picture: paste it, then the hidden file input, then drag-and-drop.
+  // Copilot's own paste handler cancels the paste event when it takes the file, so a cancelled paste counts as
+  // attached at once: no waiting for the chip to draw, and no second copy from a fallback.
   async function attachImages(editor, images) {
     const files = images.map((im, i) => dataUrlToFile(im.dataUrl, im.name || `capture-${i + 1}.png`));
-    const before = attachCount();
-    const added = () => attachCount() > before;
-    editor.focus();
-    editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: fileList(files), bubbles: true, cancelable: true }));
-    if (await waitUntil(added, 4000)) return "paste";
+    const before = attachSignal(editor);
+    const added = () => attachSignal(editor) > before;
+    caretToEnd(editor);                                   // after the question, never over it
+    const ev = new ClipboardEvent("paste", { clipboardData: fileList(files), bubbles: true, cancelable: true });
+    editor.dispatchEvent(ev);
+    if (ev.defaultPrevented || added()) return "paste";
+    if (await waitUntil(added, 1500)) return "paste";
     const input = [...document.querySelectorAll('input[type="file"]')]
       .find(i => !i.accept || /image|\*|png|jpe?g/i.test(i.accept));
     if (input) {
       try { input.files = fileList(files).files; } catch {}
       input.dispatchEvent(new Event("input", { bubbles: true }));
       input.dispatchEvent(new Event("change", { bubbles: true }));
-      if (await waitUntil(added, 6000)) return "file input";
+      if (await waitUntil(added, 2500)) return "file input";
     }
     const drop = fileList(files);
-    for (const type of ["dragenter", "dragover", "drop"])
-      editor.dispatchEvent(new DragEvent(type, { dataTransfer: drop, bubbles: true, cancelable: true }));
-    if (await waitUntil(added, 4000)) return "drop";
+    let taken = false;
+    for (const type of ["dragenter", "dragover", "drop"]) {
+      const d = new DragEvent(type, { dataTransfer: drop, bubbles: true, cancelable: true });
+      editor.dispatchEvent(d);
+      if (type === "drop" && d.defaultPrevented) taken = true;
+    }
+    if (taken || await waitUntil(added, 1500)) return "drop";
     throw new Error("Copilot didn't take the picture");
   }
-  // a picture uploads before Copilot lets you send: wait for an enabled send button (or no button at all)
-  async function waitUploads(ms = 30000) {
-    await waitUntil(() => { const b = findSendButton(); return !b || (!b.disabled && b.getAttribute("aria-disabled") !== "true"); }, ms);
+  // A picture may still be uploading when everything is in the box: send the moment Copilot enables its send button.
+  // Waits on page changes, not a fixed delay; gives up after 15s and tries to send anyway.
+  const sendReady = () => { const b = findSendButton(); return !b || (!b.disabled && b.getAttribute("aria-disabled") !== "true"); };
+  async function waitUploads(ms = 15000) {
+    if (sendReady()) return 0;
+    const t = performance.now();
+    await waitUntil(sendReady, ms);
+    return Math.round(performance.now() - t);
   }
 
   async function insertText(editor, text, attBefore = 0) {
@@ -232,14 +261,20 @@
       const before = questionCount();
       let imageDropped = false, how = "";
       const images = Array.isArray(m.images) ? m.images : [];
+      const prompt = String(m.prompt || "");
+      const mark = () => Math.round(performance.now() - t0) + "ms";
+      // the question goes in first (one paste, instant), then the picture after it: nothing waits on the other
+      if (prompt.trim()) how += await insertText(editor, prompt, attachCount()) + " @" + mark();
+      const typed = editorText().length;
       if (images.length) {
-        try { how = "picture by " + await attachImages(editor, images) + ", "; }
+        try { how += ", picture by " + await attachImages(editor, images) + " @" + mark(); }
         catch (e) { imageDropped = true; log("picture not attached - sending text only", e && e.message); }
+        if (typed && !editorText()) {                       // a picture handler that replaced the text: put it back
+          log("question was cleared by the picture - typing it again");
+          caretToEnd(editor); document.execCommand("insertText", false, prompt);
+        }
+        if (!imageDropped) how += ", upload " + (await waitUploads()) + "ms";
       }
-      let prompt = String(m.prompt || "");
-      if (imageDropped) prompt += "\n\n(I tried to attach a screenshot, but it couldn't be attached.)";
-      if (prompt.trim()) how += await insertText(editor, prompt, attachCount());
-      if (images.length && !imageDropped) await waitUploads();
       await submit(editor, before);
       const res = await waitForAnswer(job, before);
       send({ t: "result", jobId: job.id, ok: true, text: res.text, markdown: res.markdown, imageDropped });
