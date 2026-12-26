@@ -15,6 +15,7 @@
 //   timer      running timer, or null
 //   autoTimer  planned timer, or null
 //   askOnDone  {question, label, required} asked before it can be ticked, or null
+//   template   id of the task template this task was added from ("" = none); lets the template be updated from it
 //   history    [{at, kind, what}]
 globalThis.TaskStore = globalThis.TaskStore || (() => {
   const STORAGE_KEY = "tasks";
@@ -27,7 +28,7 @@ globalThis.TaskStore = globalThis.TaskStore || (() => {
       id: "", title: "", notes: "", done: false, createdAt: "", doneAt: "",
       cancelled: false, cancelledAt: "", condition: false, answer: "", priority: "", note: false,
       collapsed: false, children: [],
-      link: null, timer: null, autoTimer: null, askOnDone: null, history: []
+      link: null, timer: null, autoTimer: null, askOnDone: null, template: "", history: []
     };
   }
 
@@ -58,6 +59,7 @@ globalThis.TaskStore = globalThis.TaskStore || (() => {
         node.priority = typeof node.priority === "string" ? node.priority : "";
         node.note = !!node.note;
         node.answer = node.answer === "yes" ? "yes" : "";
+        node.template = typeof node.template === "string" ? node.template : "";
         if (!Array.isArray(node.history)) node.history = [];
         node.children = fix(node.children);
         return node;

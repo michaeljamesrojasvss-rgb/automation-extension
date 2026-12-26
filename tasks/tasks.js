@@ -866,6 +866,24 @@
     toast(`Template "${name.trim()}" ${how === "replaced" ? "replaced" : "saved"}. Use it from Templates ▾.`);
   }
 
+  // The template this task was added from, if it still exists (else null).
+  const sourceTemplate = n => (n && n.template && tpls.templates.find(t => t.id === n.template)) || null;
+
+  // Replaces the steps of the template this task came from with the task's current steps (after a confirm; Undo puts them back).
+  // Only that one template (by id) changes; its name stays.
+  async function updateTemplateFrom(n) {
+    const t = sourceTemplate(n);
+    if (!t) { toast("The template this task came from no longer exists."); return; }
+    const f = TaskStore.find(doc, n.id);
+    if (!f) return;
+    const was = TaskTemplates.countSteps(t.steps), now = TaskStore.countUnder(f.node);
+    const plural = k => `${k} step${k === 1 ? "" : "s"}`;
+    if (!confirm(`Update the template "${t.name}" with this task's current steps?\n\nThe template now has ${plural(was)}; it will have ${plural(now)}. Its old steps are replaced (Undo is offered for a few seconds).`)) return;
+    const before = await TaskTemplates.mutate(d => TaskTemplates.updateFrom(d, t.id, f.node));
+    if (!before) { toast("The template this task came from no longer exists."); return; }
+    toast(`Template "${t.name}" updated`, () => TaskTemplates.mutate(d => TaskTemplates.restore(d, before)));
+  }
+
   // The templates list as a menu at x, y. parentId: add inside that task.
   function showTemplateMenu(x, y, parentId = "") {
     const sel = focusId && TaskStore.find(doc, focusId), z = zoomId() && TaskStore.find(doc, zoomId());
@@ -998,6 +1016,12 @@
     return out;
   }
 
+  // "Update template" - only on a task that was added from a template that still exists.
+  function tplUpdateItems(n) {
+    const t = sourceTemplate(n);
+    return t ? [[`Update template "${short(t.name)}" from this task…`, "", true, () => updateTemplateFrom(n)]] : [];
+  }
+
   function showMenu(x, y, n, isFocusHead = false) {
     const f = TaskStore.find(doc, n.id);
     if (!f) return;
@@ -1018,6 +1042,7 @@
       ...(n.note ? [] : [["Timer…", "", true, () => showTimerMenu(x, y, n)]]),
       null, ...pageItems,
       null,
+      ...tplUpdateItems(n),
       ["Save as template…", "", true, () => saveAsTemplate(n)]
     ] : [
       ["Focus on this task", "Alt+→", true, () => zoomTo(n.id)],
@@ -1037,6 +1062,7 @@
       ["Move down", "Alt+↓", can((d, id) => TaskStore.move(d, id, 1)), () => act(n, d => TaskStore.move(d, n.id, 1))],
       null, ...pageItems,
       null,
+      ...tplUpdateItems(n),
       ["Save as template…", "", true, () => saveAsTemplate(n)],
       ["Add a template inside…", "", true, () => showTemplateMenu(x, y, n.id)],
       null,

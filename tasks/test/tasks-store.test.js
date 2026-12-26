@@ -11,7 +11,7 @@ test("a new task gets every key, with the empty ones empty", () => {
   assert.deepEqual(n, {
     id: "a", title: "Call the provider", notes: "", done: false, createdAt: "2026-12-20T10:00:00.000Z", doneAt: "",
     cancelled: false, cancelledAt: "", condition: false, answer: "", priority: "", note: false,
-    collapsed: false, children: [], link: null, timer: null, autoTimer: null, askOnDone: null, history: []
+    collapsed: false, children: [], link: null, timer: null, autoTimer: null, askOnDone: null, template: "", history: []
   });
 });
 
