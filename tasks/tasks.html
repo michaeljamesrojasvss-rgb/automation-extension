@@ -32,13 +32,14 @@
   .title[contenteditable=true]{outline:2px solid var(--accent);outline-offset:1px;background:#fff}
   .count{flex:none;color:var(--muted);font-size:11px;line-height:18px}
   li.done>.row>.title{text-decoration:line-through;color:#999}
-  /* Row buttons: one bar floating over the row's right end, shown on hover or selection, so the
-     hidden buttons no longer reserve width and the title gets the whole row. */
+  /* Row buttons: one small bar shown on hover or selection that reserves no width, so the title gets
+     the whole row. tasks.js (placeActs, acts-place.js) puts it in a free gap of the row, or on a line
+     of its own under the row, so it never covers the tick box, Yes / N/A, the text, tags or count. */
   .row{--rowbg:transparent}
   .row:hover{--rowbg:#f7f9fb}
   .row:focus,.row:focus-within{--rowbg:var(--sel)}
   .acts{display:none;position:absolute;top:2px;right:2px;align-items:center;gap:1px;padding:1px 2px 1px 6px;border-radius:4px;
-        background:linear-gradient(var(--rowbg),var(--rowbg)),#fff;box-shadow:-8px 0 8px -4px #fff}
+        background:linear-gradient(var(--rowbg),var(--rowbg)),#fff;z-index:1}
   .row:hover>.acts,.row:focus>.acts,.row:focus-within>.acts{display:flex}
   .row:has(>.title[contenteditable=true])>.acts{display:none}
   .act{flex:none;border:0;background:none;font-size:15px;line-height:18px;cursor:pointer;padding:0 4px;border-radius:3px;color:#444}
@@ -318,6 +319,7 @@
   <script src="tasks-store.js"></script>
   <script src="templates-store.js"></script>
   <script src="timers.js"></script>
+  <script src="acts-place.js"></script>
   <script src="edge-config.js"></script>
   <script src="../alert/alert-config.js"></script>
   <script src="../vars/vars-core.js"></script>

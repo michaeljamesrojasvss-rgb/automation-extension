@@ -285,6 +285,10 @@
     acts.append(tim, copy, del, more);
 
     row.append(...parts, count, acts);
+    row.onmouseenter = () => placeActs(row);
+    row.addEventListener("focusin", () => placeActs(row));
+    row.onmouseleave = () => { if (!row.matches(":focus-within")) unplaceActs(row); };
+    row.addEventListener("focusout", () => setTimeout(() => { if (!row.matches(":hover, :focus-within")) unplaceActs(row); }, 0));
     row.onfocus = () => { focusId = n.id; };
     row.onkeydown = e => rowKey(e, n);
     row.oncontextmenu = e => { e.preventDefault(); row.focus(); showMenu(e.clientX, e.clientY, n); };
@@ -303,6 +307,38 @@
     }
     return li;
   }
+
+  // The hover buttons go where they cover nothing of the row: the free gap furthest right on the
+  // first line that has room, else a line of their own under the row (which grows to hold them).
+  // See acts-place.js. Placed each time they show, and again when the row or the panel changes.
+  function placeActs(row) {
+    const acts = row.querySelector(":scope > .acts");
+    if (!acts) return;
+    row.style.paddingBottom = "";                      // measure the row as it is without them
+    if (!acts.offsetWidth) return;                     // not showing (e.g. while renaming)
+    const rr = row.getBoundingClientRect();
+    const rel = r => ({ left: r.left - rr.left, top: r.top - rr.top, right: r.right - rr.left, bottom: r.bottom - rr.top });
+    const boxes = [];
+    for (const c of row.children) {
+      if (c === acts || c.hidden) continue;
+      if (c.classList.contains("title")) {             // each line of text, not the whole stretched box
+        const range = document.createRange();
+        range.selectNodeContents(c);
+        for (const r of range.getClientRects()) if (r.width && r.height) boxes.push(rel(r));
+      } else {
+        const r = c.getBoundingClientRect();
+        if (r.width && r.height) boxes.push(rel(r));
+      }
+    }
+    const p = ActsPlace.place({ width: rr.width, height: rr.height }, { w: acts.offsetWidth, h: acts.offsetHeight }, boxes);
+    acts.style.left = p.left + "px";
+    acts.style.top = p.top + "px";
+    acts.style.right = "auto";
+    if (p.reserve) row.style.paddingBottom = parseFloat(getComputedStyle(row).paddingBottom) + p.reserve + "px";
+  }
+  function unplaceActs(row) { row.style.paddingBottom = ""; }
+  // Rows whose buttons show right now (under the mouse, or selected).
+  const placeShown = () => document.querySelectorAll("#lists .row:hover, #lists .row:focus-within").forEach(placeActs);
 
   function appendNode(ul, n, underNA = false) {
     ul.append(nodeEl(n, underNA));
@@ -413,6 +449,7 @@
     const box = document.querySelector(".composer textarea");
     if (box) { box.value = typed; autoGrow(box); if (boxFocused || composer.focus) { box.focus(); composer.focus = false; } }
     else if (rowFocused && focusId) focusSelected();
+    requestAnimationFrame(placeShown);
   }
   const redraw = () => render(doc);
 
@@ -548,6 +585,7 @@
   function startEdit(n, t) {
     if (!t) return;
     editingId = n.id;
+    const er = t.closest(".row"); if (er) unplaceActs(er);   // the buttons hide while renaming
     t.textContent = n.title;                           // the text as written: {{name}}, not the values
     t.contentEditable = "plaintext-only";              // Shift+Enter = new line, Enter = save
     t.focus();
@@ -677,6 +715,7 @@
     });
     if (flipped) drawTabs();
     if (flipped && mode === "next" && !editingId) redraw();
+    placeShown();                                      // a countdown's width changes as it ticks
   }
 
   function handleAsk(r) {
@@ -1212,6 +1251,7 @@
   document.addEventListener("mousedown", e => { if (!$("menu").hidden && !e.target.closest("#menu")) hideMenu(); });
   addEventListener("blur", hideMenu);
   addEventListener("resize", hideMenu);
+  addEventListener("resize", placeShown);
 
   // ---------------- drag and drop ----------------
   function startDrag(e, n, row) {
