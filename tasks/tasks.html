@@ -25,6 +25,7 @@
   .tog:disabled{cursor:default}
   .row input[type=checkbox]{margin:3px 0 0;cursor:pointer;flex:none}
   .title{flex:1;word-break:break-word;cursor:text;min-height:1.2em;line-height:18px;padding-left:3px;white-space:pre-wrap}
+  .title,#focusHead h2,.ntitle,textarea,.pv{tab-size:8}   /* a typed or pasted Tab shows as a clear gap, lining up like a text editor */
   #focusHead h2,.ntitle{white-space:pre-wrap}
   .bullet{flex:none;width:13px;text-align:center;color:#555;font-size:16px;line-height:18px}
   li.note>.row>.title{color:#333}
@@ -219,7 +220,7 @@
     <p class="hint">Or connect an existing task: in All, right-click it → Connect to this page.</p>
   </div>
   <div id="add">
-    <textarea id="newTitle" rows="1" placeholder="Add a task and press Enter" autocomplete="off" title="Enter: add · Shift+Enter: new line"></textarea>
+    <textarea id="newTitle" rows="1" placeholder="Add a task and press Enter" autocomplete="off" title="Enter: add · Shift+Enter: new line · Tab: type a tab"></textarea>
     <button id="addBtn">Add</button>
   </div>
   <div id="upnext" hidden>

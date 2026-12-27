@@ -32,8 +32,11 @@ globalThis.TaskStore = globalThis.TaskStore || (() => {
     };
   }
 
+  // A title as kept: spaces and blank lines at the ends go, Tab characters stay (a title may start or end with one).
+  const cleanTitle = title => String(title ?? "").replace(/^[^\S\t]+|[^\S\t]+$/g, "");
+
   function newNode(title, now = new Date(), id = newId()) {
-    return Object.assign(defaults(), { id, title: String(title).trim(), createdAt: now.toISOString() });
+    return Object.assign(defaults(), { id, title: cleanTitle(title), createdAt: now.toISOString() });
   }
 
   const newDoc = () => ({ schemaVersion: SCHEMA_VERSION, tasks: [] });
@@ -191,7 +194,7 @@ globalThis.TaskStore = globalThis.TaskStore || (() => {
   function setTitle(doc, id, title) {
     const f = find(doc, id);
     if (!f || !String(title ?? "").trim()) return false;
-    f.node.title = String(title).trim();
+    f.node.title = cleanTitle(title);
     return true;
   }
 
@@ -441,7 +444,7 @@ globalThis.TaskStore = globalThis.TaskStore || (() => {
   }
 
   return {
-    STORAGE_KEY, SCHEMA_VERSION, newDoc, newNode, normalize, find, addTask, setDone, setTitle, removeTask, restore,
+    STORAGE_KEY, SCHEMA_VERSION, newDoc, newNode, cleanTitle, normalize, find, addTask, setDone, setTitle, removeTask, restore,
     parentOf, addChild, addAfter, addNode, indent, outdent, move, isInside, moveTo, setCollapsed, childCount, countUnder,
     setCancelled, setCondition, answer, setPriority, setNote, outlineText, stateOf, restoreState, isClosed,
     pathTo, cleanUrl, sameUrl, urlOf, findByUrl, setPageLink, addPageTask,

@@ -20,7 +20,7 @@ globalThis.TaskTemplates = globalThis.TaskTemplates || (() => {
 
   function cleanStep(s) {
     if (!isObj(s) || !String(s.title ?? "").trim()) return null;
-    const out = { title: String(s.title).trim() };
+    const out = { title: Store && Store.cleanTitle ? Store.cleanTitle(s.title) : String(s.title).trim() };
     if (s.notes) out.notes = String(s.notes);
     if (s.condition) out.condition = true;
     if (s.note) out.note = true;

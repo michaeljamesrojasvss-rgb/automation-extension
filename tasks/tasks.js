@@ -63,6 +63,9 @@
   const save = fn => TaskStore.mutate(fn);
   // A text box that grows with its lines.
   const autoGrow = ta => { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + 2 + "px"; };
+  // Types a real Tab character where the cursor is (works in text boxes and while editing a title; Ctrl+Z undoes it).
+  const plainTab = e => e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey;
+  const typeTab = () => document.execCommand("insertText", false, "\t");
   const zoomId = () => mode === "page" ? pageZoom : mode === "all" ? allZoom : "";
   const pageIsWeb = () => !!TaskStore.cleanUrl(page.url);
 
@@ -457,7 +460,7 @@
     const input = el("textarea");
     input.rows = 1; input.autocomplete = "off";
     input.placeholder = composer.mode === "child" ? "New sub-task…" : "New task…";
-    input.title = "Enter: add (and start the next one) · Shift+Enter: new line · Tab: make it a sub-task · Shift+Tab: move it out · Esc: close";
+    input.title = "Enter: add (and start the next one) · Shift+Enter: new line · Tab at the start: make it a sub-task · Tab after text: type a tab · Shift+Tab: move it out · Esc: close";
     input.oninput = () => autoGrow(input);
     input.onkeydown = composerKey;
     input.onblur = () => setTimeout(() => {
@@ -504,6 +507,7 @@
   function composerKey(e) {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); commitComposer(e.target.value); }
     else if (e.key === "Escape") { e.preventDefault(); closeComposer(); }
+    else if (plainTab(e) && e.target.selectionStart > 0) { e.preventDefault(); typeTab(); }   // after text: a real tab
     else if (e.key === "Tab") {
       e.preventDefault();
       const { mode, anchorId } = composer;
@@ -594,7 +598,7 @@
       const text = t.textContent;
       editingId = "";
       focusId = n.id;
-      if (!cancelled && text.trim() && text.trim() !== n.title) await save(d => TaskStore.setTitle(d, n.id, text));
+      if (!cancelled && text.trim() && TaskStore.cleanTitle(text) !== n.title) await save(d => TaskStore.setTitle(d, n.id, text));
       else titleInto(t, n.title);
       if (pendingDoc) { const d = pendingDoc; pendingDoc = null; render(d); }
       focusSelected();
@@ -604,6 +608,7 @@
       e.stopPropagation();
       if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); t.blur(); }
       if (e.key === "Escape") { cancelled = true; t.blur(); }
+      if (plainTab(e)) { e.preventDefault(); typeTab(); }   // a real tab in the text, not leaving the box
     };
   }
   const renameRow = n => startEdit(n, rowOf(n.id) && rowOf(n.id).querySelector(".title"));
@@ -1295,6 +1300,7 @@
   $("addBtn").onclick = addTop;
   $("newTitle").onkeydown = e => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); addTop(); }
+    if (plainTab(e)) { e.preventDefault(); typeTab(); }   // a real tab in the text
     if (e.key === "ArrowDown" && !e.target.value.includes("\n")) { const r = visibleRows()[0]; if (r) { e.preventDefault(); r.focus(); } }
   };
   $("newTitle").oninput = () => autoGrow($("newTitle"));
