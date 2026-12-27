@@ -133,11 +133,12 @@ importScripts("tasks/tasks-store.js", "tasks/timers.js");
         const path = TaskStore.pathTo(doc, id);
         if (!path.length) return;
         await chrome.storage.local.set({ [FOCUS_KEY]: { id, at: Date.now() } });
-        const url = TaskTimers.pageOf(path);
-        if (url) {
-          const t = (await chrome.tabs.query({})).find(x => TaskStore.sameUrl(x.url, url));
+        const link = TaskTimers.pageLinkOf(path), url = TaskTimers.pageOf(path);
+        if (link) {
+          const opts = TaskTimers.linkOpts(await TaskTimers.loadSettings());
+          const t = (await chrome.tabs.query({})).find(x => TaskStore.linkMatches(link, x.url, opts));
           if (t) { await chrome.tabs.update(t.id, { active: true }); await chrome.windows.update(t.windowId, { focused: true }); }
-          else await chrome.tabs.create({ url });
+          else if (url) await chrome.tabs.create({ url });
         }
         await opened.catch(() => openInTab("#" + encodeURIComponent(path.length > 1 ? path[path.length - 2].id : id)));
       });

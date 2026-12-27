@@ -5,7 +5,8 @@ function stub(seed) {
   const list = Array.isArray(seed) ? seed : seed.tasks;
   const store = Object.assign({ tasks: { schemaVersion: 1, tasks: list } }, Array.isArray(seed) ? {} : seed.extra || {});
   const listeners = [];
-  const ev = () => ({ addListener: f => listeners.push(f), removeListener() {}, hasListener: () => false });
+  const ev = () => ({ addListener() {}, removeListener() {}, hasListener: () => false });         // events that never fire here
+  const storageEv = () => ({ addListener: f => listeners.push(f), removeListener() {}, hasListener: () => false });
   const deep = () => new Proxy(function () {}, {
     get: (t, k) => k === "then" ? undefined : k.startsWith && k.startsWith("on") ? ev() : deep(),
     apply: (t, self, args) => { const cb = args.find(a => typeof a === "function"); if (cb) cb(undefined); return Promise.resolve(undefined); }
@@ -30,9 +31,16 @@ function stub(seed) {
     },
     remove: (k, cb) => { delete store[k]; if (cb) cb(); return Promise.resolve(); }
   };
-  const tabs = new Proxy({}, { get: (t, k) => k.startsWith("on") ? ev() : k === "query" ? (q, cb) => { if (cb) cb([]); return Promise.resolve([]); } : deep() });
+  // seed.tabs: open browser tabs ({ id, url, title, active }) for tabs.query; window.__tabsMade collects tabs.create calls.
+  const openTabs = (!Array.isArray(seed) && seed.tabs) || [];
+  window.__tabsMade = [];
+  const query = q => openTabs.filter(t => !(q && q.active) || t.active).map(t => Object.assign({ windowId: 1 }, t));
+  const tabs = new Proxy({}, { get: (t, k) => k.startsWith("on") ? ev() : k === "query" ? (q, cb) => { const r = query(q); if (cb) cb(r); return Promise.resolve(r); }
+    : k === "connect" ? () => ({ onDisconnect: ev(), onMessage: ev(), postMessage() {}, disconnect() {} })
+    : k === "create" ? async o => { window.__tabsMade.push(o.url); return { id: 99 }; } : deep() });
+  const windows = new Proxy({}, { get: (t, k) => k.startsWith("on") ? ev() : k === "getCurrent" ? async () => ({ id: 1 }) : deep() });
   window.chrome = new Proxy({}, {
-    get: (t, k) => k === "commands" ? { getAll: async () => [] } : k === "storage" ? { local, sync: local, session: local, onChanged: ev() } : k === "tabs" ? tabs
+    get: (t, k) => k === "commands" ? { getAll: async () => [] } : k === "storage" ? { local, sync: local, session: local, onChanged: storageEv() } : k === "tabs" ? tabs : k === "windows" ? windows
       : k === "runtime" ? new Proxy({ getURL: p => new URL("../" + String(p).replace(/^\//, ""), location.href).href, lastError: undefined, id: "test" }, { get: (o, kk) => kk in o ? o[kk] : kk.startsWith("on") ? ev() : deep() })
       : deep()
   });

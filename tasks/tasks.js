@@ -68,11 +68,12 @@
   const typeTab = () => document.execCommand("insertText", false, "\t");
   const zoomId = () => mode === "page" ? pageZoom : mode === "all" ? allZoom : "";
   const pageIsWeb = () => !!TaskStore.cleanUrl(page.url);
+  const linkOpts = () => TaskTimers.linkOpts(settings);      // the page-link matching settings
 
   // ---------------- views and focus ----------------
   // Keeps the view state valid after the tasks or the page changed.
   function reconcile() {
-    const linked = page.url ? TaskStore.findByUrl(doc, page.url) : null;
+    const linked = page.url ? TaskStore.findByUrl(doc, page.url, linkOpts()) : null;
     const id = linked ? linked.id : "";
     if (id !== pageNodeId) {                     // the page got (dis)connected, or another task took it
       pageNodeId = id;
@@ -127,11 +128,12 @@
   function setPage(tab) {
     const url = (tab && tab.url) || "", title = (tab && tab.title) || "";
     if (url === page.url && title === page.title) return;
-    const moved = !TaskStore.sameUrl(url, page.url) || !TaskStore.cleanUrl(url);
+    const hashOf = u => { try { return new URL(u).hash; } catch { return ""; } };
+    const moved = !TaskStore.sameUrl(url, page.url) || !TaskStore.cleanUrl(url) || (!linkOpts().ignoreHash && hashOf(url) !== hashOf(page.url));
     page = { url, title };
     if (moved) {                                 // a different page: its task, or All
       pageNodeId = "";
-      const linked = TaskStore.findByUrl(doc, url);
+      const linked = TaskStore.findByUrl(doc, url, linkOpts());
       if (linked) { pageNodeId = linked.id; if (mode !== "next") mode = "page"; pageZoom = linked.id; }
       else if (mode === "page") mode = "all";
       if (goPending && Date.now() < goPending.until) { const id = goPending.id; setTimeout(() => goToTask(id), 0); }
@@ -157,7 +159,25 @@
     await refreshPage();
   }
 
-  // Shows a connected page: switches to its tab if it is open, else opens it.
+  // Shows a task's connected page: switches to an open tab its link matches, else opens its address.
+  async function openLink(link) {
+    if (!link) return;
+    const tabs = await chrome.tabs.query({});
+    const t = tabs.find(x => TaskStore.linkMatches(link, x.url, linkOpts()));
+    const url = TaskStore.openUrlOf(link);
+    if (t) { chrome.tabs.update(t.id, { active: true }); chrome.windows.update(t.windowId, { focused: true }); }
+    else if (url) chrome.tabs.create({ url });
+    else toast("This pattern has no address to open. Edit page address… to give it one.");
+  }
+  // What a link matches, in words (for tooltips).
+  function linkWords(link) {
+    const m = TaskStore.matchOf(link);
+    const h = link.hash ? " " + link.hash : "";
+    return m === "under" ? `Connected to ${link.id}${h} and every page under it`
+      : m === "pattern" ? `Connected to pages like ${link.id} (* = any text)` : `Connected to ${link.id}${h}`;
+  }
+
+  // Shows a page by its address: switches to its tab if it is open, else opens it.
   async function openUrl(url) {
     const tabs = await chrome.tabs.query({});
     const t = tabs.find(x => TaskStore.sameUrl(x.url, url));
@@ -256,11 +276,11 @@
     title.ondblclick = () => startEdit(n, title);
 
     const parts = [handle, tog, stateControl(n), title, ...tags(n), ...timerChip(n)];
-    const url = TaskStore.urlOf(n);
-    if (url) {
+    const lk = TaskStore.linkOf(n);
+    if (lk) {
       const link = el("button", "link", "🔗");
-      link.tabIndex = -1; link.title = "Connected to " + url + "\nClick to open it";
-      link.onclick = () => openUrl(url);
+      link.tabIndex = -1; link.title = linkWords(lk) + "\nClick to open it. Right-click the task → Edit page address… to change it.";
+      link.onclick = () => openLink(lk);
       parts.push(link);
     }
     const c = TaskStore.childCount(n);
@@ -382,10 +402,10 @@
     t.title = "Double-click to rename. Right-click for more.";
     t.ondblclick = () => startEdit(z, t);
     head.append(back, stateControl(z), t, ...tags(z));
-    const url = TaskStore.urlOf(z);
-    if (url) {
+    const lk = TaskStore.linkOf(z);
+    if (lk) {
       const link = el("button", "link", "🔗");
-      link.title = "Connected to " + url + "\nClick to open it"; link.onclick = () => openUrl(url);
+      link.title = linkWords(lk) + "\nClick to open it. Right-click → Edit page address… to change it."; link.onclick = () => openLink(lk);
       head.append(link);
     }
     head.oncontextmenu = e => { e.preventDefault(); showMenu(e.clientX, e.clientY, z, true); };
@@ -532,19 +552,120 @@
     autoGrow(input);
     const z = zoomId();
     if (z && TaskStore.find(doc, z)) await save(d => TaskStore.addChild(d, z, title));
-    else if (mode === "page" && pageIsWeb()) await save(d => TaskStore.addPageTask(d, page.url, title));
+    else if (mode === "page" && pageIsWeb()) await save(d => TaskStore.addPageTask(d, page.url, title, new Date(), undefined, settings.linkMatch));
     else await save(d => TaskStore.addTask(d, title));
     input.focus();
   }
 
-  const newPageTask = () => save(d => TaskStore.addPageTask(d, page.url, page.title));
-  const connect = (n, url, label) => act(n, d => TaskStore.setPageLink(d, n.id, url, label));
+  const newPageTask = () => save(d => TaskStore.addPageTask(d, page.url, page.title, new Date(), undefined, settings.linkMatch));
+  const connect = (n, url, label, match = settings.linkMatch) => act(n, d => TaskStore.setPageLink(d, n.id, url, label, match, linkOpts()));
 
-  function connectToAddress(n) {
-    const url = prompt("Connect this task to which page? Paste its address:", TaskStore.urlOf(n) || (pageIsWeb() ? page.url : "https://"));
-    if (url === null) return;
-    if (!TaskStore.cleanUrl(url)) { alert("That isn't a web address (it should start with https://)."); return; }
-    connect(n, url, "");
+  // ---- page address editor: change the address a task is connected to, and how it matches ----
+  // Exact = that page; Under = that address and every page below it (on / boundaries); Pattern = * for any text.
+  let linkFor = "", linkTabs = [];
+  const LINK_HELP = {
+    exact: "Only this page. An extra ?query on the page still counts, a different one doesn't.",
+    under: "This address and every page under it. abc.com/aaa matches abc.com/aaa/bbb, but not abc.com/aaaz.",
+    pattern: "* stands for any text, like abc.com/aaa/* or *.abc.com/report/*/view. Leave out https:// to match http and https too."
+  };
+  const draftLink = () => {
+    const m = $("linkMatch").value, t = $("linkUrl").value.trim();
+    return t ? TaskStore.makeLink(m === "pattern" ? t : TaskStore.withScheme(t), "", m, !linkOpts().ignoreHash) : null;
+  };
+  async function openLinkEditor(n) {
+    linkFor = n.id;
+    const lk = TaskStore.linkOf(n);
+    const start = lk ? TaskStore.openUrlOf(lk) : pageIsWeb() ? page.url : "";
+    $("linkFor").textContent = `For "${short(n.title.split("\n")[0])}"`;
+    $("linkUrl").value = lk ? (TaskStore.matchOf(lk) === "pattern" ? lk.id : lk.id + (lk.hash || "")) : TaskStore.cleanUrl(start) || start;
+    $("linkMatch").value = lk ? TaskStore.matchOf(lk) : settings.linkMatch;
+    $("linkOff").hidden = !lk;
+    $("linkUseTab").hidden = !pageIsWeb();
+    linkTabs = await chrome.tabs.query({}).then(t => t || []).catch(() => []);
+    drawLinkEditor();
+    $("linkDialog").showModal();
+    $("linkUrl").focus();
+  }
+  // Pieces of the address to cut it back to with one click: site, then each /part.
+  function drawLinkCuts() {
+    const box = $("linkCuts");
+    box.replaceChildren();
+    const m = $("linkMatch").value, raw = $("linkUrl").value.trim();
+    let u;
+    try { u = new URL(TaskStore.withScheme(raw.replace(/\*.*$/, ""))); } catch { return; }
+    if (!/^https?:$/.test(u.protocol)) return;
+    const segs = u.pathname.split("/").filter(Boolean);
+    if (!segs.length) return;
+    box.append(el("span", "lc-k", "Shorten to:"));
+    [u.host, ...segs].forEach((seg, i) => {
+      const b = el("button", "lc", i ? "/" + seg : seg);
+      const path = segs.slice(0, i).map(x => "/" + x).join("");
+      b.title = "Keep the address up to here, and match every page under it";
+      b.onclick = () => {
+        if (m === "pattern") $("linkUrl").value = u.host + path + "/*";
+        else { $("linkUrl").value = u.origin + path; $("linkMatch").value = "under"; }
+        drawLinkEditor();
+        $("linkUrl").focus();
+      };
+      box.append(b);
+    });
+  }
+  // The live check: does this tab (and which open tabs) count, and which task this tab would show.
+  function drawLinkEditor() {
+    const m = $("linkMatch").value;
+    $("linkHelp").textContent = LINK_HELP[m];
+    const o = linkOpts();
+    $("linkRules").textContent = `${o.ignoreQuery ? "The ?query part is ignored" : "?query parts are compared"}; ${o.ignoreHash ? "the #part is ignored" : "the #part is compared"} (change this in ⚙ Settings).`;
+    drawLinkCuts();
+    const box = $("linkPreview");
+    box.replaceChildren();
+    const link = draftLink();
+    $("linkSave").disabled = !link;
+    if (!link) {
+      box.className = "lp bad";
+      box.append(m === "pattern" ? "That pattern can't be used. Start with the site, like abc.com/aaa/*." : "That isn't a web address, like https://abc.com/aaa.");
+      return;
+    }
+    const line = (ok, text) => { const d = el("div", "lp-line " + (ok ? "yes" : "no"), (ok ? "✓ " : "✗ ") + text); box.append(d); return d; };
+    box.className = "lp";
+    if (pageIsWeb()) {
+      const hit = TaskStore.linkMatches(link, page.url, o);
+      const d = line(hit, hit ? "This tab matches" : "This tab doesn't match");
+      d.append(el("div", "lp-url", page.url));
+      if (hit) {
+        const trial = structuredClone(doc);
+        TaskStore.setPageLink(trial, linkFor, link.id + (link.hash || ""), "", link.match || "exact", Object.assign({ keepHash: true }, o));
+        const wins = TaskStore.findByUrl(trial, page.url, o);
+        if (wins && wins.id !== linkFor) d.append(el("div", "lp-note", `But this tab shows "${short(wins.title.split("\n")[0])}" first, because its address is closer to the page.`));
+      }
+    } else box.append(el("div", "lp-line", "Open a web page in this window to see if it matches."));
+    const others = linkTabs.filter(t => t.url && t.url !== page.url && TaskStore.linkMatches(link, t.url, o));
+    const web = linkTabs.filter(t => TaskStore.cleanUrl(t.url || "") && t.url !== page.url).length;
+    if (web) {
+      const d = el("div", "lp-line", others.length ? `Also matches ${others.length} other open tab${others.length > 1 ? "s" : ""}:` : "No other open tab matches.");
+      box.append(d);
+      others.slice(0, 3).forEach(t => box.append(el("div", "lp-url", t.title ? `${t.title} (${t.url})` : t.url)));
+      if (others.length > 3) box.append(el("div", "lp-url", `and ${others.length - 3} more`));
+    }
+    let taken = null;
+    const walk = l => l.forEach(x => { if (!taken && x.id !== linkFor && TaskStore.linkOf(x) && TaskStore.sameLink(x.link, link, o)) taken = x; walk(x.children); });
+    walk(doc.tasks);
+    if (taken) box.append(el("div", "lp-note", `"${short(taken.title.split("\n")[0])}" has this same address now; saving moves it here.`));
+  }
+  function linkModeChanged() {
+    const m = $("linkMatch").value, t = $("linkUrl").value.trim();
+    if (m === "pattern" && t && !t.includes("*")) $("linkUrl").value = t.replace(/^https?:\/\//i, "").replace(/\/+$/, "") + "/*";
+    else if (m !== "pattern" && /\/\*$/.test(t)) $("linkUrl").value = t.replace(/\/\*$/, "");
+    drawLinkEditor();
+  }
+  async function saveLinkEditor() {
+    const link = draftLink();
+    if (!link) return;
+    const f = TaskStore.find(doc, linkFor);
+    $("linkDialog").close();
+    if (!f) return;
+    const label = (f.node.link && f.node.link.label) || (pageIsWeb() && TaskStore.linkMatches(link, page.url, linkOpts()) ? page.title : "");
+    await act(f.node, d => TaskStore.setPageLink(d, linkFor, link.id + (link.hash || ""), label, link.match || "exact", Object.assign({ keepHash: true }, linkOpts())));
   }
 
   const toggleCollapsed = n => save(d => TaskStore.setCollapsed(d, n.id, !n.collapsed));
@@ -798,10 +919,10 @@
       const where = it.path.slice(0, -1).map(p => p.title).join(" › ");
       main.append(t);
       if (where) main.append(el("div", "npath", where));
-      const url = TaskTimers.pageOf(it.path);
+      const plink = TaskTimers.pageLinkOf(it.path);
       const btns = el("span", "nbtns");
-      if (url) {
-        const lk = el("button", "", "🔗"); lk.title = "Open its page"; lk.onclick = () => openUrl(url);
+      if (plink) {
+        const lk = el("button", "", "🔗"); lk.title = "Open its page"; lk.onclick = () => openLink(plink);
         btns.append(lk);
       }
       const ok = el("button", "", TaskTimers.isRepeating(n) ? "✓↻" : "✓");
@@ -906,6 +1027,9 @@
     $("setFold").checked = settings.foldDone;
     $("setParentDone").checked = settings.parentDone;
     $("setCopyMarks").checked = settings.copyMarks;
+    $("setLinkMatch").value = settings.linkMatch;
+    $("setLinkQuery").checked = settings.linkIgnoreQuery;
+    $("setLinkHash").checked = !settings.linkIgnoreHash;
     editLevels = settings.priorities.map(l => Object.assign({}, l));
     drawLevels();
     $("setQuick").value = settings.quick;
@@ -966,7 +1090,8 @@
     await TasksEdge.save({ on: $("setEdgeOn").checked, side: $("setEdgeSide").value, allSites });
     const alertPos = $("setAlertPos").value, alertNow = await AlertConfig.load();
     await AlertConfig.save(alertPos === "system" ? Object.assign(alertNow, { style: "system" }) : Object.assign(alertNow, { style: "window", position: alertPos }));
-    await TaskTimers.saveSettings({ quick, snoozes, alertMode, alertSnoozes, remind, foldDone: $("setFold").checked, parentDone: $("setParentDone").checked, copyMarks: $("setCopyMarks").checked, priorities: editLevels.map(l => ({ id: l.id, name: l.name.trim(), color: l.color })) });
+    await TaskTimers.saveSettings({ quick, snoozes, alertMode, alertSnoozes, remind, foldDone: $("setFold").checked, parentDone: $("setParentDone").checked, copyMarks: $("setCopyMarks").checked,
+      linkMatch: $("setLinkMatch").value, linkIgnoreQuery: $("setLinkQuery").checked, linkIgnoreHash: !$("setLinkHash").checked, priorities: editLevels.map(l => ({ id: l.id, name: l.name.trim(), color: l.color })) });
   }
 
   async function applyTemplate(tpl, parentId = "") {
@@ -977,7 +1102,7 @@
     focusId = node.id;
     handleAsk(await save(d => {
       TaskStore.addNode(d, node, inside);
-      if (forPage) TaskStore.setPageLink(d, node.id, page.url, page.title);
+      if (forPage) TaskStore.setPageLink(d, node.id, page.url, page.title, settings.linkMatch, linkOpts());
       return TaskTimers.startNowIn(d, node.id);                  // planned timers marked "when added"
     }));
     toast(`Added "${tpl.name}"`, () => save(d => TaskStore.removeTask(d, node.id)));
@@ -1179,11 +1304,11 @@
     const p = TaskStore.parentOf(doc, n.id);
     const z = zoomId();
     const can = fn => fn(structuredClone(doc), n.id);
-    const url = TaskStore.urlOf(n);
-    const pageItems = url
-      ? [["Open connected page", "", true, () => openUrl(url)], ["Disconnect from page", "", true, () => connect(n, "")]]
+    const lk = TaskStore.linkOf(n);
+    const pageItems = lk
+      ? [["Open connected page", "", true, () => openLink(lk)], ["Edit page address…", "", true, () => openLinkEditor(n)], ["Disconnect from page", "", true, () => connect(n, "")]]
       : [...(!inTab && pageIsWeb() ? [["Connect to this page", "", true, () => connect(n, page.url, page.title)]] : []),
-         ["Connect to a page address…", "", true, () => connectToAddress(n)]];
+         ["Connect to a page address…", "", true, () => openLinkEditor(n)]];
     const items = isFocusHead ? [
       ...stateItems(n),
       ["Rename", "", true, () => startEdit(n, document.querySelector("#focusHead h2"))],
@@ -1332,6 +1457,13 @@
   $("setAlertMode").onchange = alertModeChanged;
   $("setSave").onclick = saveSettingsDialog;
   $("setCancel").onclick = () => $("setDialog").close();
+  $("linkUrl").oninput = drawLinkEditor;
+  $("linkUrl").onkeydown = e => { if (e.key === "Enter" && !$("linkSave").disabled) { e.preventDefault(); saveLinkEditor(); } };
+  $("linkMatch").onchange = linkModeChanged;
+  $("linkSave").onclick = saveLinkEditor;
+  $("linkCancel").onclick = () => $("linkDialog").close();
+  $("linkUseTab").onclick = () => { $("linkUrl").value = TaskStore.cleanUrl(page.url) || page.url; drawLinkEditor(); };
+  $("linkOff").onclick = () => { const f = TaskStore.find(doc, linkFor); $("linkDialog").close(); if (f) connect(f.node, ""); };
   $("planAsk").onchange = planAskChanged;
   $("planSave").onclick = savePlan;
   $("planCancel").onclick = () => $("planDialog").close();

@@ -216,6 +216,27 @@
   .pe-res.bad{color:#b71c1c;font-weight:400}
   #varDialog footer{display:flex;gap:6px;margin-top:10px}
   #varDialog footer .grow{flex:1}
+  #linkDialog{border:1px solid #ccc;border-radius:6px;padding:14px;width:min(460px,92vw);box-shadow:0 8px 30px rgba(0,0,0,.25)}
+  #linkDialog h3{margin:0 0 4px;font-size:15px}
+  #linkDialog .hint{margin:4px 0}
+  #linkDialog .frow input,#linkDialog .frow select{flex:1;min-width:0;padding:4px 6px;font:inherit;border:1px solid #bbb;border-radius:3px}
+  #linkUrl{font-family:ui-monospace,monospace;font-size:12px}
+  #linkCuts{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin:2px 0 6px}
+  #linkCuts .lc-k{color:var(--muted);font-size:11px}
+  #linkCuts .lc{font:11.5px ui-monospace,monospace;padding:1px 6px;border:1px solid #ccd;border-radius:10px;background:#f4f6fb;cursor:pointer;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #linkCuts .lc:hover{background:#e4ebf7;border-color:var(--accent)}
+  .lp{margin:6px 0;padding:6px 8px;border:1px solid var(--line);border-radius:4px;background:#fafbfc}
+  .lp.bad{color:#b71c1c;background:#fdf0f0;border-color:#f1c4c4}
+  .lp-line{margin:2px 0}
+  .lp-line.yes{color:#1f6b33;font-weight:600}
+  .lp-line.no{color:#8a6100;font-weight:600}
+  .lp-url{font:11px ui-monospace,monospace;color:var(--muted);word-break:break-all;font-weight:400;margin-left:14px}
+  .lp-note{color:#8a6100;font-size:12px;font-weight:400;margin:2px 0 0 14px}
+  #linkDialog footer{display:flex;gap:6px;margin-top:10px}
+  #linkDialog footer .grow{flex:1}
+  #linkDialog footer button{font-size:12px;padding:4px 10px;cursor:pointer;border:1px solid #bbb;background:#f3f3f3;border-radius:3px}
+  #linkDialog footer .primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+  #linkDialog footer .primary:disabled{opacity:.5;cursor:default}
   [hidden]{display:none!important}
 </style></head>
 <body>
@@ -298,6 +319,11 @@
     <label class="frow"><input id="setFold" type="checkbox"> Fold a task's sub-tasks away when it's marked done</label>
     <label class="frow"><input id="setParentDone" type="checkbox"> Mark a task done when all its sub-tasks are done or N/A</label>
     <label class="frow"><input id="setCopyMarks" type="checkbox"> Copy (⧉) includes [x] / [ ] / [N/A] marks</label>
+    <h4>Connected pages</h4>
+    <label class="frow">Connecting a page matches <select id="setLinkMatch"><option value="exact">Only that page</option><option value="under">That page and every page under it</option></select></label>
+    <label class="frow"><input id="setLinkQuery" type="checkbox"> Ignore the ?query part of addresses (…/wo?id=1 counts as …/wo?id=2)</label>
+    <label class="frow"><input id="setLinkHash" type="checkbox"> Compare the #part of addresses (for sites whose pages differ only after #)</label>
+    <p class="hint">To change one task's address or how it matches, right-click the task → Edit page address…</p>
     <h4>Auto-hide tab</h4>
     <label class="frow"><input id="setEdgeOn" type="checkbox"> Show a Tasks tab at the edge of web pages</label>
     <p class="hint">Rest the mouse on it to slide Tasks out; move away and it hides. 📌 Pin keeps Tasks open in the side panel.</p>
@@ -321,6 +347,21 @@
     <label class="frow">Alerts show at <select id="setAlertPos"></select></label>
     <p class="hint">On your main monitor (change it in Settings &gt; Notifications). Windows notifications always go where Windows puts them. More in the extension's Settings &gt; Notifications.</p>
     <footer><span class="grow"></span><button id="setCancel">Cancel</button><button id="setSave" class="primary">Save</button></footer>
+  </dialog>
+  <dialog id="linkDialog">
+    <h3>Page address</h3>
+    <p class="hint" id="linkFor"></p>
+    <label class="frow">Address <input id="linkUrl" type="text" spellcheck="false" autocomplete="off" placeholder="abc.com/aaa"></label>
+    <div id="linkCuts"></div>
+    <label class="frow">Matches <select id="linkMatch">
+      <option value="exact">Only this page</option>
+      <option value="under">This address and every page under it</option>
+      <option value="pattern">A pattern with * (any text)</option>
+    </select></label>
+    <p class="hint" id="linkHelp"></p>
+    <div id="linkPreview" class="lp"></div>
+    <p class="hint" id="linkRules"></p>
+    <footer><button id="linkUseTab" title="Put this tab's address in the box">Use this tab</button><button id="linkOff">Disconnect</button><span class="grow"></span><button id="linkCancel">Cancel</button><button id="linkSave" class="primary">Save</button></footer>
   </dialog>
   <dialog id="tplDialog">
     <h3>Templates</h3>

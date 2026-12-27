@@ -23,7 +23,9 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
     { id: "medium", name: "Medium", color: "#fb8c00" },
     { id: "low", name: "Low", color: "#1e88e5" }
   ];
-  const DEFAULT_SETTINGS = { quick: "2, 5, 10, 15, 30", snoozes: "1m, 3m, 5m, 10m", alertMode: "snooze", alertSnoozes: "5m, 10m", remind: "5", foldDone: true, parentDone: true, copyMarks: true, priorities: DEFAULT_PRIORITIES };
+  const DEFAULT_SETTINGS = { quick: "2, 5, 10, 15, 30", snoozes: "1m, 3m, 5m, 10m", alertMode: "snooze", alertSnoozes: "5m, 10m", remind: "5", foldDone: true, parentDone: true, copyMarks: true, priorities: DEFAULT_PRIORITIES,
+    // page links: how a newly connected page matches ("exact" or "under"), and whether ?query / #part count when matching
+    linkMatch: "exact", linkIgnoreQuery: false, linkIgnoreHash: true };
   const iso = d => new Date(d).toISOString();
 
   // "5" (minutes), "30s", "5m", "1h 30", "1h 30m", "1.5h" -> seconds. With allowClock also "3:30 pm", "15:30",
@@ -330,7 +332,10 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
   }
 
   // The page a task belongs to: its own link, or the nearest one above it.
-  const pageOf = path => { for (let i = path.length - 1; i >= 0; i--) { const u = Store.urlOf(path[i]); if (u) return u; } return ""; };
+  const pageLinkOf = path => { for (let i = path.length - 1; i >= 0; i--) { const l = Store.linkOf(path[i]); if (l) return l; } return null; };
+  const pageOf = path => { const l = pageLinkOf(path); return l ? Store.openUrlOf(l) : ""; };
+  // The page-link matching settings, for TaskStore.findByUrl / linkMatches.
+  const linkOpts = settings => ({ ignoreQuery: !!(settings && settings.linkIgnoreQuery), ignoreHash: !settings || settings.linkIgnoreHash !== false });
 
   function markNotified(doc, id, now = new Date()) {
     const f = Store.find(doc, id);
@@ -363,6 +368,9 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
     out.foldDone = out.foldDone !== false;
     out.parentDone = out.parentDone !== false;
     out.copyMarks = out.copyMarks !== false;
+    out.linkMatch = Store ? Store.defaultMatch(out.linkMatch) : out.linkMatch === "under" ? "under" : "exact";
+    out.linkIgnoreQuery = out.linkIgnoreQuery === true;
+    out.linkIgnoreHash = out.linkIgnoreHash !== false;
     const seen = new Set();
     const levels = Array.isArray(out.priorities) ? out.priorities : DEFAULT_PRIORITIES;
     out.priorities = levels.filter(l => l && typeof l === "object" && String(l.id ?? "").trim() && String(l.name ?? "").trim())
@@ -377,7 +385,7 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
   return {
     STARTS, SETTINGS_KEY, DEFAULT_SETTINGS, parseDuration, durationList, snoozeList, alertButtons, durLabel, clock, normAuto, planLabel,
     isRepeating, repeatLabel, setRepeat, stopRepeat, undoRound,
-    start, snooze, askFor, stop, startPlanned, setPlan, setDone, setCancelled, undoParents, startNowIn, secsLeft, list, pageOf,
+    start, snooze, askFor, stop, startPlanned, setPlan, setDone, setCancelled, undoParents, startNowIn, secsLeft, list, pageOf, pageLinkOf, linkOpts,
     markNotified, dueAlerts, normSettings, priorityOf, DEFAULT_PRIORITIES, loadSettings, saveSettings
   };
 })();

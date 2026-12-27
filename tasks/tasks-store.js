@@ -354,8 +354,17 @@ globalThis.TaskStore = globalThis.TaskStore || (() => {
     return walk(doc.tasks, []) || [];
   }
 
-  // ---- page links: a task connected to a web page, link = { app: "url", id: <url>, label: <page title> } ----
+  // ---- page links: a task connected to a web page ----
+  // link = { app: "url", id: <address>, label: <page title>, match?, hash? }
+  //   match absent / "exact": that page (see sameUrl).
+  //   match "under": that address and every page under it, on path boundaries (/aaa matches /aaa and /aaa/x, not /aaaz).
+  //   match "pattern": id is a pattern where * stands for any text, like "abc.com/aaa/*" or "*.abc.com/report*".
+  //   hash: a #part to match too (only when matching the #part is turned on in Settings).
+  // opts (from the Tasks settings): { ignoreQuery: compare addresses without their ?query, ignoreHash: never compare the #part }.
   const URL_APP = "url";
+  const MATCHES = ["exact", "under", "pattern"];
+  const DEFAULT_LINK_OPTS = { ignoreQuery: false, ignoreHash: true };
+  const linkOpts = o => Object.assign({}, DEFAULT_LINK_OPTS, o || {});
 
   // A URL as stored and compared: no #fragment, no trailing slash. "" when it isn't a web address.
   function cleanUrl(url) {
@@ -366,51 +375,158 @@ globalThis.TaskStore = globalThis.TaskStore || (() => {
     return u.origin + u.pathname.replace(/\/+$/, "") + u.search;
   }
 
+  // An address typed without "https://" gets it ("abc.com/aaa" -> "https://abc.com/aaa").
+  const withScheme = text => {
+    const t = String(text ?? "").trim();
+    return !t || /^[a-z][a-z0-9+.-]*:/i.test(t) ? t : "https://" + t.replace(/^\/+/, "");
+  };
+  const hashOf = url => { try { const h = new URL(String(url ?? "")).hash; return h.length > 1 ? h : ""; } catch { return ""; } };
+
   // Same page when the address matches without the ?query part, and the queries match or one has none
   // (so "/Case/500x/view" matches "/Case/500x/view?ws=1", but "?id=1" never matches "?id=2").
-  function sameUrl(a, b) {
+  function sameUrl(a, b, opts) {
+    const o = linkOpts(opts);
     const ca = cleanUrl(a), cb = cleanUrl(b);
     if (!ca || !cb) return false;
     if (ca === cb) return true;
     const [pa, qa = ""] = ca.split("?"), [pb, qb = ""] = cb.split("?");
-    return pa === pb && (!qa || !qb);
+    return pa === pb && (o.ignoreQuery || !qa || !qb);
   }
 
+  const matchOf = link => MATCHES.includes(link && link.match) ? link.match : "exact";
   const urlOf = node => node && node.link && node.link.app === URL_APP ? node.link.id : "";
+  const linkOf = node => node && node.link && node.link.app === URL_APP ? node.link : null;
 
-  // The task connected to a page: an exact address match first, then a looser one; open tasks before done ones.
-  function findByUrl(doc, url) {
+  // A "*" pattern -> { scheme, re, hasQuery, hasHash }, or null when it can't be one. The scheme may be left out
+  // (then http and https both count). A pattern ending in "/*" also matches the address before it.
+  function compilePattern(text, opts) {
+    const o = linkOpts(opts);
+    let t = String(text ?? "").trim();
+    if (!t) return null;
+    let scheme = "";
+    const m = t.match(/^([a-z][a-z0-9+.-]*):\/\//i);
+    if (m) { scheme = m[1].toLowerCase(); t = t.slice(m[0].length); if (!/^(https?|file)$/.test(scheme)) return null; }
+    if (o.ignoreHash) t = t.replace(/#.*$/, "");
+    if (o.ignoreQuery) t = t.replace(/\?[^#]*/, "");
+    const slash = t.indexOf("/");
+    const host = (slash < 0 ? t : t.slice(0, slash)).toLowerCase();
+    if (!host && scheme !== "file") return null;
+    let rest = slash < 0 ? "" : t.slice(slash);
+    const tail = /\/\*$/.test(rest.split(/[?#]/)[0]) && !/[?#]/.test(rest);
+    if (tail) rest = rest.slice(0, -2);
+    rest = rest.replace(/^([^?#]*?)\/+(?=$|[?#])/, "$1");       // no trailing slash, like cleanUrl
+    const esc = s => s.split("*").map(p => p.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*");
+    const src = esc(host) + esc(rest) + (tail ? "(?:/.*)?" : "");
+    return { scheme, re: new RegExp("^" + src + "$"), hasQuery: /\?/.test(t), hasHash: /#/.test(t) };
+  }
+
+  // Does a page address count for this link? (the rule the link's match mode picks)
+  function linkMatches(link, url, opts) {
+    if (!link || link.app !== URL_APP) return false;
+    const o = linkOpts(opts);
+    const page = cleanUrl(url);
+    if (!page) return false;
+    const mode = matchOf(link);
+    if (mode === "pattern") {
+      const p = compilePattern(link.id, o);
+      if (!p) return false;
+      const u = new URL(url);
+      if (p.scheme ? u.protocol !== p.scheme + ":" : !/^https?:$/.test(u.protocol)) return false;
+      const path = u.pathname.replace(/\/+$/, "");
+      const subject = u.host + path + (p.hasQuery ? u.search : "") + (p.hasHash ? u.hash : "");
+      return p.re.test(subject);
+    }
+    if (!o.ignoreHash && link.hash && hashOf(url) !== link.hash) return false;
+    if (mode === "exact") return sameUrl(link.id, url, o);
+    // "under": same site, the path is the link's or below it, and the page has every ?key=value the link has
+    const a = new URL(link.id), b = new URL(url);
+    if (a.origin !== b.origin) return false;
+    const pa = a.pathname.replace(/\/+$/, ""), pb = b.pathname.replace(/\/+$/, "");
+    if (pb !== pa && !pb.startsWith(pa + "/")) return false;
+    if (o.ignoreQuery) return true;
+    for (const [k, v] of a.searchParams) if (!b.searchParams.getAll(k).includes(v)) return false;
+    return true;
+  }
+
+  // How closely a link fits a page: [tier, closeness], lower is closer. Tier 0 = the exact page, 1 = an exact link with an
+  // extra ?query, 2 = an "under" or pattern link; closeness picks the longest address (abc.com/aaa/bbb before abc.com/aaa),
+  // and "under" before a pattern of the same length.
+  function linkRank(link, url) {
+    const mode = matchOf(link);
+    if (mode === "exact") return [cleanUrl(link.id) === cleanUrl(url) ? 0 : 1, 0];
+    const len = String(link.id).replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/\*/g, "").replace(/\/+$/, "").length;
+    return [2, -len * 2 + (mode === "pattern" ? 1 : 0)];
+  }
+
+  // The task connected to a page: the closest tier first (see linkRank), then open tasks before done ones, then the closest link.
+  function findByUrl(doc, url, opts) {
     if (!cleanUrl(url)) return null;
     const all = [];
-    const walk = list => list.forEach(n => { if (urlOf(n)) all.push(n); walk(n.children); });
+    const walk = list => list.forEach(n => { if (linkMatches(n.link, url, opts)) all.push(n); walk(n.children); });
     walk(doc.tasks);
-    const rank = n => (cleanUrl(urlOf(n)) === cleanUrl(url) ? 0 : 2) + (n.done ? 1 : 0);
-    return all.filter(n => sameUrl(urlOf(n), url)).sort((a, b) => rank(a) - rank(b))[0] || null;
+    const key = n => { const [tier, close] = linkRank(n.link, url); return [tier, n.done ? 1 : 0, close]; };
+    const cmp = (a, b) => { const x = key(a), y = key(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]; };
+    return all.sort(cmp)[0] || null;
   }
 
-  // Connects a task to a page (url "" disconnects it). One task per page: any other task
-  // connected to that same page is disconnected.
-  function setPageLink(doc, id, url, label = "") {
+  // A link as it would be saved for (address, match), or null when the address can't be used.
+  // Exact and "under" addresses are cleaned (scheme added, no trailing slash); a pattern is kept as typed.
+  // keepHash: keep the address's #part apart in link.hash (for an address typed in the editor; a page's own #part is dropped).
+  function makeLink(url, label = "", match = "exact", keepHash = false) {
+    const mode = MATCHES.includes(match) ? match : "exact";
+    if (mode === "pattern") {
+      const t = String(url ?? "").trim();
+      if (!t.includes("*")) return makeLink(t, label, "exact", keepHash);   // no * at all: it's just an address
+      return compilePattern(t) ? { app: URL_APP, id: t, label: String(label || ""), match: "pattern" } : null;
+    }
+    const full = withScheme(url), clean = cleanUrl(full);
+    if (!clean) return null;
+    const link = { app: URL_APP, id: clean, label: String(label || "") };
+    if (mode !== "exact") link.match = mode;
+    const h = hashOf(full);
+    if (h && keepHash) link.hash = h;
+    return link;
+  }
+  const sameLink = (a, b, opts) => matchOf(a) === matchOf(b) && (matchOf(a) === "exact"
+    ? sameUrl(a.id, b.id, opts) && (a.hash || "") === (b.hash || "")
+    : a.id === b.id && (a.hash || "") === (b.hash || ""));
+
+  // The address to open for a link: its own, or for a pattern the part before the first * (up to a /).
+  function openUrlOf(link) {
+    if (!link || link.app !== URL_APP) return "";
+    if (matchOf(link) !== "pattern") return link.id + (link.hash || "");
+    const before = link.id.split("*")[0];
+    const cut = /^[a-z][a-z0-9+.-]*:\/\/$/i.test(before) || !before ? before : before.replace(/[^/]*$/, "");
+    const u = cleanUrl(withScheme(cut.replace(/^\./, ""))) || cleanUrl(withScheme(before));
+    return u || "";
+  }
+
+  // Connects a task to a page (url "" disconnects it). match: "exact" (default), "under" or "pattern".
+  // One task per link: any other task with the very same link (same address and match) is disconnected.
+  // Returns false when the address can't be used. opts: the matching settings, plus keepHash (see makeLink).
+  function setPageLink(doc, id, url, label = "", match = "exact", opts) {
     const f = find(doc, id);
     if (!f) return false;
-    const clean = cleanUrl(url);
-    if (url && !clean) return false;
-    if (clean) {
-      const walk = list => list.forEach(n => { if (n !== f.node && sameUrl(urlOf(n), clean)) n.link = null; walk(n.children); });
-      walk(doc.tasks);
-    }
-    f.node.link = clean ? { app: URL_APP, id: clean, label: String(label || "") } : null;
+    if (!url) { f.node.link = null; return true; }
+    const link = makeLink(url, label, match, !!(opts && opts.keepHash));
+    if (!link) return false;
+    const walk = list => list.forEach(n => { if (n !== f.node && n.link && n.link.app === URL_APP && sameLink(n.link, link, opts)) n.link = null; walk(n.children); });
+    walk(doc.tasks);
+    f.node.link = link;
     return true;
   }
 
   // A new top-level task connected to a page, titled after the page.
-  function addPageTask(doc, url, title, now = new Date(), id) {
+  function addPageTask(doc, url, title, now = new Date(), id, match = "exact") {
     const clean = cleanUrl(url);
     if (!clean) return null;
     const node = addTask(doc, String(title || "").trim() || clean, now, id);
-    setPageLink(doc, node.id, clean, title);
+    setPageLink(doc, node.id, clean, title, match);
     return node;
   }
+
+  // The match mode to save for the address of a page the task is connected to as the default (Settings): "exact" or "under".
+  const defaultMatch = m => m === "under" ? "under" : "exact";
 
   // Top-level tasks: open ones in their order, then closed ones (done or N/A), most recently closed first.
   function split(doc) {
@@ -447,7 +563,8 @@ globalThis.TaskStore = globalThis.TaskStore || (() => {
     STORAGE_KEY, SCHEMA_VERSION, newDoc, newNode, cleanTitle, normalize, find, addTask, setDone, setTitle, removeTask, restore,
     parentOf, addChild, addAfter, addNode, indent, outdent, move, isInside, moveTo, setCollapsed, childCount, countUnder,
     setCancelled, setCondition, answer, setPriority, setNote, outlineText, stateOf, restoreState, isClosed,
-    pathTo, cleanUrl, sameUrl, urlOf, findByUrl, setPageLink, addPageTask,
+    pathTo, cleanUrl, sameUrl, urlOf, linkOf, findByUrl, setPageLink, addPageTask,
+    MATCHES, DEFAULT_LINK_OPTS, matchOf, withScheme, compilePattern, linkMatches, linkRank, makeLink, sameLink, openUrlOf, defaultMatch,
     split, load, save, mutate, onChange
   };
 })();
