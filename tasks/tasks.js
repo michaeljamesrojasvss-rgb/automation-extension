@@ -1058,7 +1058,7 @@
   // Pop-up settings: the choices and the limits come from modal-config.js.
   const MODAL_NUMS = [                           // [setting, label, unit]
     ["width", "Width", "px"], ["height", "Height", "% of the page"], ["backdrop", "Dim the page", "%"],
-    ["opacity", "See-through: show it at", "%"], ["animMs", "Fade in / out", "ms (0 = none)"],
+    ["opacity", "See-through: show it at", "%"], ["animMs", "Fade in", "ms (0 = none)"],
     ["holdDelayMs", "Hold mode: show after holding", "ms"], ["leaveHideMs", "Hold mode, kept by the mouse: hide after it leaves", "ms"],
     ["tapMaxMs", "Press mode: ignore a press longer than", "ms (0 = never)"]
   ];

@@ -29,7 +29,7 @@ globalThis.TasksModal = globalThis.TasksModal || (() => {
     height: [80, 20, 100],                       // % of the page's height
     backdrop: [35, 0, 90],                       // % dimming of the page behind it (0 = none)
     opacity: [100, 30, 100],                     // % of the pop-up itself
-    animMs: [120, 0, 1000]                       // fade / grow time (0 = none)
+    animMs: [120, 0, 1000]                       // fade-in / grow time (0 = none)
   };
   const DEFAULTS = {
     on: true,
@@ -47,7 +47,8 @@ globalThis.TasksModal = globalThis.TasksModal || (() => {
   for (const [k, [def]] of Object.entries(NUMBERS)) DEFAULTS[k] = def;
   // The fixed look; change here, not in the page script.
   const STYLE = {
-    zIndex: 2147483646,                          // above the auto-hide tab (edge-content.js uses one less)
+    zIndex: 2147483647,                          // the highest there is; only matters if the browser's top layer can't be used
+    reshowPerSec: 5,                             // at most this often it moves back on top of a dialog the page opens after it
     radiusPx: 10, marginPx: 16, maxViewportPct: 96,
     shadow: "0 10px 40px rgba(0,0,0,.35)", backdropColor: "0,0,0", panelColor: "#fff",
     scale: 0.97                                  // grows from this size as it opens

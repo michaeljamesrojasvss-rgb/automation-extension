@@ -10,6 +10,9 @@
 //     it; let go with the mouse on it and it stays until the mouse leaves
 //   - a key (Ctrl+Alt+Space) instead of the modifiers alone; settings changes apply at once
 //   - the page never moves or resizes, before, during or after
+//   - always on top on a Salesforce-like page: over a fixed header and a modal at the highest z-index, over an
+//     overlay in a transformed panel, over a page dialog that was open first, and back on top when the page opens
+//     a popover or a modal dialog after it; the keyboard stays in Tasks
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
@@ -31,12 +34,25 @@ const HOST = `<!doctype html><html><head><meta charset="utf-8"><title>Work order
 <style>body{font:14px sans-serif;margin:20px} p{margin:0 0 14px} #tall{height:2200px;background:linear-gradient(#eef,#fee)} iframe{width:300px;height:90px}</style></head>
 <body><h1 id="h">Work order 123</h1><p id="p">Some page text that must not move.</p>
 <input id="box" value="page text" size="30"> <iframe id="sub" src="/__sub.html"></iframe><div id="tall"></div>${SCRIPTS}</body></html>`;
+// Salesforce-like: a fixed header and a modal at the highest z-index, a transformed panel (its own stacking
+// context) with a high z-index inside, and a page <dialog> / popover that can open before or after the pop-up.
+const SF = `<!doctype html><html><head><meta charset="utf-8"><title>Case 0042</title><style>
+body{font:14px sans-serif;margin:0}
+#hdr{position:fixed;top:0;left:0;right:0;height:90px;background:#0176d3;color:#fff;z-index:2147483647}
+#stage{transform:translateZ(0);position:relative;z-index:2147483647;margin-top:100px}
+#stage .over{position:fixed;inset:0;background:rgba(0,100,0,.15);z-index:2147483647}
+.slds-modal{position:fixed;top:120px;left:100px;right:100px;bottom:120px;background:#fff;border:3px solid #333;z-index:2147483647;will-change:transform}
+dialog,[popover]{width:300px;height:200px}
+</style></head><body><div id="hdr">Salesforce header</div><div id="stage"><div class="over"></div><input id="box" value="case note"></div>
+<div class="slds-modal">A Lightning modal</div>
+<dialog id="pd"><button>Page dialog</button></dialog><div id="pp" popover="manual">Page popover</div>${SCRIPTS}</body></html>`;
 const SUB = `<!doctype html><html><body style="margin:4px"><input id="subbox" value="in a frame">${SCRIPTS}</body></html>`;
 
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".png": "image/png" };
 const server = http.createServer((req, res) => {
   const p = decodeURIComponent(new URL(req.url, "http://x").pathname);
-  if (p === "/__host.html" || p === "/__sub.html") { res.writeHead(200, { "Content-Type": "text/html" }); res.end(p === "/__host.html" ? HOST : SUB); return; }
+  const pages = { "/__host.html": HOST, "/__sub.html": SUB, "/__sf.html": SF };
+  if (pages[p]) { res.writeHead(200, { "Content-Type": "text/html" }); res.end(pages[p]); return; }
   const file = path.join(ext, p);
   if (!file.startsWith(ext) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); res.end(); return; }
   res.writeHead(200, { "Content-Type": types[path.extname(file)] || "application/octet-stream" });
@@ -258,6 +274,52 @@ function bridge() {
   await tap("Control", "Alt"); await settle();
   ok(!(await shown()), "turned off: nothing");
   ok(await layout() === before, "the page is where it was at the end");
+
+  console.log("always on top (a Salesforce-like page):");
+  await setModal({}); await settle(200);
+  await page.goto(base + "/__sf.html");
+  await page.waitForTimeout(400);
+  await page.click("#box", { force: true }).catch(() => page.focus("#box"));
+  await page.focus("#box");
+  const sfRect = () => page.evaluate(() => [...document.querySelectorAll("#hdr,#stage,#box,.slds-modal")].map(e => { const b = e.getBoundingClientRect(); return [b.x, b.y, b.width, b.height].join(","); }).join("|") + "|" + scrollY + "|" + document.documentElement.clientWidth);
+  const sfBefore = await sfRect();
+  await tap("Control", "Alt"); await settle();
+  for (const [x, y, what] of [[550, 45, "the header at the highest z-index"], [550, 400, "the Lightning modal at the highest z-index"], [50, 400, "an overlay inside a transformed panel"]]) {
+    ok(await shownAt(x, y), `on top of ${what}`);
+  }
+  const sfFrame = modalFrame();
+  ok(await sfFrame.evaluate(() => document.activeElement && document.activeElement.id === "newTitle"), "the keyboard is in Tasks");
+  await k.type("over salesforce");
+  ok(await sfFrame.evaluate(() => document.getElementById("newTitle").value) === "over salesforce", "typing goes into Tasks");
+  if (shots) await page.screenshot({ path: path.join(shots, "5-over-salesforce.png") });
+  ok(await sfRect() === sfBefore, "the page didn't move");
+  await page.evaluate(() => document.getElementById("pp").showPopover());
+  await settle(200);
+  ok(await shownAt(550, 400), "the page opens a popover afterwards: the pop-up moves back on top");
+  await page.evaluate(() => document.getElementById("pd").showModal());
+  await settle(200);
+  ok(await shownAt(550, 400), "the page opens a modal dialog afterwards: the pop-up moves back on top");
+  ok(await sfFrame.evaluate(() => document.hasFocus()), "and keeps the keyboard");
+  await k.press("Escape"); await settle();
+  ok(!(await shownAt(550, 45)), "Esc closes it");
+  ok(await page.evaluate(() => document.getElementById("pd").open), "the page's own dialog is still open");
+  await page.evaluate(() => { document.getElementById("pd").close(); document.getElementById("pp").hidePopover(); });
+  await page.evaluate(() => document.getElementById("pd").showModal());
+  await tap("Control", "Alt"); await settle();
+  ok(await shownAt(550, 400), "opened while the page has a modal dialog open: it's on top of it");
+  ok(await modalFrame().evaluate(() => document.activeElement && document.activeElement.id === "newTitle"), "and the keyboard is in Tasks, not stuck behind the page's dialog");
+  await page.mouse.click(20, 780); await settle();
+  ok(!(await shownAt(550, 45)), "a click outside closes it");
+  await page.evaluate(() => document.getElementById("pd").close());
+  await setModal({ mode: "hold" }); await settle(200);
+  await page.focus("#box");
+  await page.mouse.move(5, 790);
+  await k.down("Control"); await k.down("Alt"); await page.waitForTimeout(450);
+  ok(await shownAt(550, 400) && await shownAt(550, 45), "hold mode: on top too");
+  ok(await page.evaluate(() => document.activeElement.id === "box"), "hold mode: the keyboard stays on the page");
+  await k.up("Alt"); await k.up("Control"); await settle();
+  ok(!(await shownAt(550, 45)), "hold mode: hidden on letting go");
+  ok(await sfRect() === sfBefore, "the page is where it was at the end");
 
   await browser.close(); server.close();
   if (fails.length) { console.log("\nFAILED:\n - " + fails.join("\n - ")); process.exit(1); }

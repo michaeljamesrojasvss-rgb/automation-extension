@@ -6,6 +6,9 @@
 // * runs in every frame of the page, because the keys go to the frame you last clicked in; the top frame
 //   draws the pop-up, sub-frames only pass the shortcut on (through the background)
 // * adds nothing to the page until first used, then one fixed box: the page never moves or resizes
+// * always on top: it is shown in the browser's top layer (a modal dialog when it takes the keyboard, a popover
+//   while only held), above every z-index, transform and stacking trick a page uses (Salesforce has many); if
+//   the page opens its own dialog or popover afterwards, the pop-up moves back on top of it
 (() => {
   if (window.__tasksModalLoaded) return;
   window.__tasksModalLoaded = true;
@@ -65,14 +68,19 @@
   }
 
   // ---------------- the pop-up (top frame only) ----------------
-  let host = null, wrap = null, panel = null, frame = null;
+  let host = null, pop = null, wrap = null, panel = null, frame = null;
   let state = "closed";                          // closed | open (toggle, or clicked in) | held (keys down) | sticky (kept by the mouse)
-  let prevFocus = null, wantFocus = false, hideTimer = 0, leaveTimer = 0;
+  let prevFocus = null, wantFocus = false, leaveTimer = 0;
+  let reshows = [];
   const extOrigin = new URL(chrome.runtime.getURL("")).origin;
 
   const CSS = `
-    #wrap{position:fixed;inset:0;z-index:${STYLE.zIndex};display:none;box-sizing:border-box;padding:${STYLE.marginPx}px}
-    #wrap.shown{display:flex}
+    #wrap{position:fixed;inset:0;z-index:${STYLE.zIndex};box-sizing:border-box;padding:${STYLE.marginPx}px;margin:0;border:0;
+      width:auto;height:auto;max-width:none;max-height:none;background:transparent;color:inherit;overflow:visible}
+    #wrap[open]{display:flex;visibility:visible;pointer-events:auto}
+    #wrap::backdrop{background:transparent}
+    #pop{position:fixed;inset:0;margin:0;border:0;padding:0;width:auto;height:auto;background:transparent;overflow:visible}
+    #pop:not(:popover-open){display:block;visibility:hidden;pointer-events:none}
     #wrap.center{align-items:center;justify-content:center} #wrap.top{align-items:flex-start;justify-content:center}
     #wrap.left{align-items:center;justify-content:flex-start} #wrap.right{align-items:center;justify-content:flex-end}
     #back{position:absolute;inset:0;background:rgba(${STYLE.backdropColor},var(--dim));opacity:0;transition:opacity var(--anim) ease-out}
@@ -86,11 +94,19 @@
 
   function build() {
     host = document.createElement("div");
-    host.style.cssText = "all:initial;position:fixed;top:0;left:0;width:0;height:0";
+    host.style.cssText = `all:initial;position:fixed;top:0;left:0;width:0;height:0;z-index:${STYLE.zIndex}`;
     const root = host.attachShadow({ mode: "closed" });
     const style = document.createElement("style");
     style.textContent = CSS;
-    wrap = document.createElement("div"); wrap.id = "wrap";
+    // #pop (a popover) holds #wrap (a dialog): the dialog goes to the top layer as a modal when the pop-up takes
+    // the keyboard; while only held, the popover goes there with the dialog simply marked open inside it
+    // (showing a dialog any other way moves the keyboard into it). The Tasks frame never moves (that reloads it).
+    pop = document.createElement("div"); pop.id = "pop";
+    pop.popover = "manual";
+    wrap = document.createElement("dialog"); wrap.id = "wrap";
+    wrap.addEventListener("cancel", e => { e.preventDefault(); if (settings.closeOnEsc) close(); });   // Esc on the modal dialog
+    // closed some other way (the event comes later, so a dialog shown again since is still open: leave that)
+    wrap.addEventListener("close", () => { if (!wrap.open && state !== "closed") close(); });
     const back = document.createElement("div"); back.id = "back";
     back.addEventListener("mousedown", e => e.preventDefault());               // the page keeps its caret
     back.addEventListener("click", () => { if (state !== "held" && settings.closeOnOutside) close(); });
@@ -102,7 +118,8 @@
       if (state === "sticky") leaveTimer = setTimeout(() => { if (state === "sticky" && !focusInside()) close(); }, settings.leaveHideMs);
     });
     wrap.append(back, panel);
-    root.append(style, wrap);
+    pop.append(wrap);
+    root.append(style, pop);
     restyle();
   }
   function restyle() {
@@ -135,32 +152,64 @@
     if (!host) build();
     if (!host.isConnected) document.documentElement.appendChild(host);
     if (!frame) makeFrame();                     // made on first use, then kept (what you typed stays)
-    clearTimeout(hideTimer); clearTimeout(leaveTimer);
+    clearTimeout(leaveTimer);
     state = how;
     wantFocus = how === "open";
     if (wantFocus) {
       const a = document.activeElement;
       prevFocus = a && a !== host && a !== document.body ? a : null;
     }
-    wrap.classList.add("shown");
+    wrap.classList.remove("open");
+    putOnTop();
     void wrap.offsetWidth;                       // start the fade from the hidden look
     wrap.classList.add("open");
     if (wantFocus) frame.focus({ preventScroll: true });
     tellOpened();
   }
+  // Into the top layer: a modal dialog when it takes the keyboard (so it also works over a dialog the page
+  // has open), a popover while only held (it must not take the keyboard). Last shown is on top.
+  function putOnTop() {
+    hideTop();
+    try {
+      if (wantFocus || state === "open") wrap.showModal();
+      else { pop.showPopover(); wrap.setAttribute("open", ""); }
+    } catch (e) {                                // no top layer here: the highest z-index has to do
+      wrap.setAttribute("open", "");
+    }
+  }
+  function hideTop() {
+    if (wrap.matches(":modal")) wrap.close(); else wrap.removeAttribute("open");
+    try { if (pop.matches(":popover-open")) pop.hidePopover(); } catch (e) { /* not shown */ }
+  }
+  // The page opened its own dialog or popover over the pop-up: move back on top (not too often, in case the
+  // page answers by doing the same).
+  function pageWentOnTop(el) {
+    if (state === "closed" || !el || el === host) return;
+    const t = Date.now();
+    reshows = reshows.filter(x => t - x < 1000);
+    if (reshows.length >= STYLE.reshowPerSec) return;
+    reshows.push(t);
+    const hadFocus = focusInside();
+    putOnTop();
+    if (hadFocus || state === "open") frame.focus({ preventScroll: true });
+  }
+  addEventListener("toggle", e => { if (e.newState === "open") requestAnimationFrame(() => pageWentOnTop(e.target)); }, true);
+  new MutationObserver(list => {
+    for (const m of list) if (m.target.tagName === "DIALOG" && m.target.open) requestAnimationFrame(() => pageWentOnTop(m.target));
+  }).observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ["open"] });
   function close() {
     clearTimeout(leaveTimer); clearTimeout(holdTimer);
     if (state === "closed") return;
     state = "closed";
     chord.shown = false;
+    const hadFocus = focusInside();
     wrap.classList.remove("open");
-    if (focusInside()) {                         // give the keyboard back to the page
+    hideTop();                                   // at once: while a modal dialog is up the page can't take the keyboard back
+    if (hadFocus) {                              // give the keyboard back to the page
       if (prevFocus && prevFocus.isConnected) prevFocus.focus({ preventScroll: true });
-      else frame.blur();
+      else if (document.activeElement === host) frame.blur();
     }
     prevFocus = null;
-    clearTimeout(hideTimer);
-    hideTimer = setTimeout(() => { if (state === "closed") wrap.classList.remove("shown"); }, settings.animMs);
   }
   // Clicked into the pop-up while it was only held or kept by the mouse: now it stays like toggle mode.
   function focusMoved() { if ((state === "sticky" || state === "held") && focusInside()) state = "open"; }
