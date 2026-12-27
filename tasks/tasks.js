@@ -1,5 +1,6 @@
-// Tasks page: the same page runs in the side panel, in a full tab (?view=tab) and in the auto-hide
-// panel at the edge of a web page (?view=edge, see edge-content.js).
+// Tasks page: the same page runs in the side panel, in a full tab (?view=tab), in the auto-hide
+// panel at the edge of a web page (?view=edge, see edge-content.js) and in the pop-up over a web page
+// (?view=modal, see modal-content.js).
 // All changes go through TaskStore.mutate; every open view redraws from storage changes.
 // Tasks nest without limit. Every action has a mouse way (buttons, drag and drop, right-click)
 // and a keyboard way (on a selected row, see the ? help).
@@ -17,6 +18,8 @@
   const view = new URLSearchParams(location.search).get("view");
   const inTab = view === "tab";
   const inEdge = view === TasksEdge.VIEW;        // drawn over a web page: must not take the keyboard from it
+  const inModal = view === TasksModal.VIEW;      // the pop-up over a web page (it gives this the keyboard when opened)
+  const onPage = inEdge || inModal;              // drawn inside a web page: follows that tab
   let showDone = true;
   let doc = TaskStore.newDoc();                  // the last copy drawn
   let editingId = "";                            // don't redraw under the user while they rename
@@ -32,8 +35,9 @@
   let page = { url: "", title: "" };             // the browser tab the side panel follows
   let pageNodeId = "";                           // the task connected to that page
   let winId = null;
-  let ownTabId = null;                           // auto-hide panel only: the browser tab it is drawn in
+  let ownTabId = null;                           // auto-hide panel and pop-up only: the browser tab it is drawn in
 
+  if (inModal) document.body.classList.add("modal");
   if (inTab) { document.body.classList.add("tab"); $("openTab").hidden = true; $("tabPage").hidden = true; }
   let settings = TaskTimers.normSettings();
   let pvars = PageVars.normalize();              // page variables: {{name}} in a title shows its value
@@ -143,7 +147,7 @@
   }
   async function watchPage() {
     if (inTab) return;
-    if (inEdge) {                                // its own tab, even while another one is in front
+    if (onPage) {                                // its own tab, even while another one is in front
       const own = await chrome.tabs.getCurrent();
       ownTabId = own.id; winId = own.windowId;
       chrome.tabs.onUpdated.addListener((id, change, tab) => { if (id === ownTabId && (change.url || change.title)) setPage(tab); });
@@ -420,7 +424,7 @@
     // keep what is typed in the new-task box and where the keyboard was
     const oldBox = document.querySelector(".composer textarea");
     const typed = oldBox ? oldBox.value : "";
-    const mayFocus = !inEdge || document.hasFocus();   // a change made elsewhere must not pull the keyboard here
+    const mayFocus = !onPage || document.hasFocus();   // a change made elsewhere must not pull the keyboard here
     const boxFocused = mayFocus && oldBox && document.activeElement === oldBox;
     const rowFocused = mayFocus && !!(document.activeElement && document.activeElement.closest && document.activeElement.closest(".row"));
 
@@ -1047,7 +1051,74 @@
     $("setEdgeOn").checked = edge.on;
     $("setEdgeSide").value = edge.side;
     $("setEdgeAll").checked = edge.allSites;
+    fillModalSettings(modal);
     $("setDialog").showModal();
+  }
+
+  // Pop-up settings: the choices and the limits come from modal-config.js.
+  const MODAL_NUMS = [                           // [setting, label, unit]
+    ["width", "Width", "px"], ["height", "Height", "% of the page"], ["backdrop", "Dim the page", "%"],
+    ["opacity", "See-through: show it at", "%"], ["animMs", "Fade in / out", "ms (0 = none)"],
+    ["holdDelayMs", "Hold mode: show after holding", "ms"], ["leaveHideMs", "Hold mode, kept by the mouse: hide after it leaves", "ms"],
+    ["tapMaxMs", "Press mode: ignore a press longer than", "ms (0 = never)"]
+  ];
+  function buildModalSettings() {
+    if ($("setModalMode").options.length) return;
+    for (const [v, t] of Object.entries(TasksModal.MODES)) $("setModalMode").append(new Option(t, v));
+    for (const [v, t] of Object.entries(TasksModal.POSITIONS)) $("setModalPos").append(new Option(t, v));
+    for (const [v, t] of Object.entries(TasksModal.OPENS)) $("setModalCmd").append(new Option(t, v));
+    for (const k of TasksModal.MOD_KEYS) {
+      const l = el("label"), c = el("input");
+      c.type = "checkbox"; c.id = "setModalMod_" + k;
+      l.append(c, " " + TasksModal.MOD_NAMES[k]);
+      $("setModalMods").append(l);
+    }
+    for (const [k, name, unit] of MODAL_NUMS) {
+      const [, min, max] = TasksModal.NUMBERS[k];
+      const l = el("label", "frow"), i = el("input");
+      i.type = "number"; i.id = "setModal_" + k; i.min = min; i.max = max;
+      l.append(el("span", "n", name), i, el("span", "u", unit));
+      $("setModalNums").append(l);
+    }
+    $("setModalKey").onkeydown = e => {
+      if (e.key === "Tab" || e.key === "Escape") return;          // move on / close the dialog as usual
+      e.preventDefault();
+      $("setModalKey").value = e.key === "Backspace" || e.key === "Delete" ? "" : TasksModal.normKey(TasksModal.keyOfEvent(e));
+    };
+    $("setModalReset").onclick = () => fillModalSettings(TasksModal.normalize(Object.assign({}, TasksModal.DEFAULTS, { allSites: $("setModalAll").checked })));
+  }
+  function fillModalSettings(m) {
+    buildModalSettings();
+    $("setModalOn").checked = m.on;
+    for (const k of TasksModal.MOD_KEYS) $("setModalMod_" + k).checked = m.mods[k];
+    $("setModalKey").value = m.key;
+    $("setModalMode").value = m.mode;
+    $("setModalAll").checked = m.allSites;
+    $("setModalCmd").value = m.command;
+    $("setModalCmdLabel").textContent = `The Open Tasks shortcut (${$("keys").textContent})`;
+    $("setModalPos").value = m.position;
+    for (const [k] of MODAL_NUMS) $("setModal_" + k).value = m[k];
+    $("setModalEsc").checked = m.closeOnEsc;
+    $("setModalOutside").checked = m.closeOnOutside;
+    $("setModalStay").checked = m.holdStayOnMouse;
+    $("setModalAltGr").checked = m.ignoreAltGr;
+  }
+  // The pop-up settings as typed; null (after saying why) if they can't be used.
+  function readModalSettings() {
+    const mods = {};
+    for (const k of TasksModal.MOD_KEYS) mods[k] = $("setModalMod_" + k).checked;
+    if (!TasksModal.MOD_KEYS.some(k => mods[k])) { alert("Pop-up shortcut: tick at least one of Ctrl, Alt, Shift, Win."); return null; }
+    const out = {
+      on: $("setModalOn").checked, mods, key: $("setModalKey").value, mode: $("setModalMode").value, allSites: $("setModalAll").checked,
+      command: $("setModalCmd").value, position: $("setModalPos").value, closeOnEsc: $("setModalEsc").checked,
+      closeOnOutside: $("setModalOutside").checked, holdStayOnMouse: $("setModalStay").checked, ignoreAltGr: $("setModalAltGr").checked
+    };
+    for (const [k, name] of MODAL_NUMS) {
+      const [, min, max] = TasksModal.NUMBERS[k], v = $("setModal_" + k).value.trim();
+      if (!/^\d+$/.test(v) || +v < min || +v > max) { alert(`Pop-up: ${name}: type a whole number from ${min} to ${max}.`); return null; }
+      out[k] = +v;
+    }
+    return out;
   }
   function drawLevels() {
     const ul = $("levelList");
@@ -1082,12 +1153,17 @@
     if (alertMode === "snooze" && !alertOk) { alert("Alert snoozes: type two different lengths, like 5m, 10m."); return; }
     const alertSnoozes = alertOk ? $("setAlertSnoozes").value : settings.alertSnoozes;
     if (!/^\d+(\.\d+)?$/.test(remind)) { alert("Remind again: type a number of minutes (0 = alert only once)."); return; }
-    let allSites = $("setEdgeAll").checked;
+    const modalNew = readModalSettings();
+    if (!modalNew) return;
+    const wantAll = $("setEdgeAll").checked || modalNew.allSites;
     // asks only if Chrome hasn't allowed it yet; must come straight from the click, so before any other await
-    if (allSites) allSites = await chrome.permissions.request({ origins: [TasksEdge.ALL_SITES] }).catch(() => false);
-    if ($("setEdgeAll").checked && !allSites) alert("Chrome didn't allow all websites, so the Tasks tab stays on the work sites only.");
+    const allowed = wantAll && await chrome.permissions.request({ origins: [TasksEdge.ALL_SITES] }).catch(() => false);
+    if (wantAll && !allowed) alert("Chrome didn't allow all websites, so the Tasks tab and the pop-up stay on the work sites only.");
+    const allSites = $("setEdgeAll").checked && allowed;
+    modalNew.allSites = modalNew.allSites && allowed;
     $("setDialog").close();
     await TasksEdge.save({ on: $("setEdgeOn").checked, side: $("setEdgeSide").value, allSites });
+    await TasksModal.save(modalNew);
     const alertPos = $("setAlertPos").value, alertNow = await AlertConfig.load();
     await AlertConfig.save(alertPos === "system" ? Object.assign(alertNow, { style: "system" }) : Object.assign(alertNow, { style: "window", position: alertPos }));
     await TaskTimers.saveSettings({ quick, snoozes, alertMode, alertSnoozes, remind, foldDone: $("setFold").checked, parentDone: $("setParentDone").checked, copyMarks: $("setCopyMarks").checked,
@@ -1473,7 +1549,7 @@
   // A notification was clicked: show that task (after the page switch it may cause).
   const FOCUS_KEY = "tasksFocusRequest";
   const takeFocusRequest = req => {
-    if (inEdge || !req || Date.now() - req.at > 15000) return;
+    if (onPage || !req || Date.now() - req.at > 15000) return;
     goPending = { id: req.id, until: Date.now() + 4000 };
     goToTask(req.id);
   };
@@ -1487,14 +1563,14 @@
   let edge = TasksEdge.normalize();
   function drawDockBtn() {
     const b = $("dockBtn");
-    b.hidden = inTab || (!inEdge && !edge.on);
-    b.textContent = inEdge ? "📌 Pin" : "Unpin";
-    b.title = inEdge ? "Keep Tasks open, in the side panel" : "Close the side panel and use the auto-hide tab at the edge of the page";
+    b.hidden = inTab || (!onPage && !edge.on);
+    b.textContent = onPage ? "📌 Pin" : "Unpin";
+    b.title = onPage ? "Keep Tasks open, in the side panel" : "Close the side panel and use the auto-hide tab at the edge of the page";
   }
   $("dockBtn").onclick = () => {
-    if (!inEdge) { window.close(); return; }
+    if (!onPage) { window.close(); return; }
     chrome.sidePanel.open({ windowId: winId })   // straight from the click, or Chrome refuses it
-      .then(() => tellPage({ type: TasksEdge.MSG.HIDE }), err => toast("Couldn't pin: " + err.message));
+      .then(() => tellPage({ type: inModal ? TasksModal.MSG.CLOSE : TasksEdge.MSG.HIDE }), err => toast("Couldn't pin: " + err.message));
   };
   const tellPage = msg => { if (ownTabId !== null) chrome.tabs.sendMessage(ownTabId, msg, { frameId: 0 }).catch(() => {}); };
 
@@ -1529,6 +1605,58 @@
     chrome.tabs.query({ active: true, windowId: winId }).then(([tab]) => tab && connect(tab.id));
   }
   TasksEdge.onChange(s => { edge = s; drawDockBtn(); });
+
+  // ---------------- pop-up over the page ----------------
+  let modal = TasksModal.normalize();
+  const closeModal = () => tellPage({ type: TasksModal.MSG.CLOSE });
+  function drawModalKeys() {
+    $("helpModalKeys").textContent = TasksModal.label(modal);
+    $("closeBtn").title = `Close (Esc, or ${TasksModal.label(modal)})`;
+  }
+  // In the pop-up the keys come here, not to the page: the same shortcut and Esc close it.
+  function watchModal() {
+    $("closeBtn").hidden = false;
+    $("closeBtn").onclick = closeModal;
+    const chord = TasksModal.createChord(() => modal);
+    let holdTimer = 0;
+    const run = (r, e) => {
+      if (!r) return;
+      if (r.consume && e) e.preventDefault();
+      if (r.action === "arm") { clearTimeout(holdTimer); holdTimer = setTimeout(() => run(chord.tick(performance.now())), modal.holdDelayMs); }
+      else if (r.action === "toggle" || r.action === "show") closeModal();
+    };
+    // Esc closes it unless it first closes a menu or a dialog, or leaves a text box that has text in it
+    let escOwned = false;
+    document.addEventListener("keydown", e => {
+      if (e.key === "Escape") {
+        const a = document.activeElement;
+        const typing = !!a && ((a.tagName === "TEXTAREA" || a.tagName === "INPUT") && !!a.value.trim() || a.isContentEditable);
+        escOwned = typing || !$("menu").hidden || !!document.querySelector("dialog[open]");
+        return;
+      }
+      run(chord.down(e, performance.now()), e);
+    }, true);
+    document.addEventListener("keydown", e => {
+      if (e.key !== "Escape" || e.repeat) return;
+      if (e.defaultPrevented) return;            // the new-task box or a menu used it
+      if (escOwned) {
+        const a = document.activeElement;
+        if ($("menu").hidden && !document.querySelector("dialog[open]") && a && (a.tagName === "TEXTAREA" || a.tagName === "INPUT")) a.blur();
+        return;
+      }
+      if (modal.closeOnEsc) { e.preventDefault(); closeModal(); }
+    });
+    document.addEventListener("keyup", e => run(chord.up(e, performance.now()), e), true);
+    document.addEventListener("pointerdown", () => chord.pointer(), true);
+    addEventListener("blur", () => { clearTimeout(holdTimer); chord.blur(); });
+    // The page says it opened the pop-up for typing: take the keyboard (the selected task, else the add box).
+    addEventListener("message", e => {
+      if (e.source !== parent || !e.data || e.data.type !== TasksModal.MSG.OPENED || !e.data.focus) return;
+      const row = focusId && rowOf(focusId);
+      if (row) row.focus(); else $("newTitle").focus();
+    });
+  }
+  TasksModal.onChange(s => { modal = s; drawModalKeys(); });
 
   // ---------------- page variables ----------------
   // Asks the background to read the open tabs again; resolves when done, or after ms.
@@ -1685,11 +1813,13 @@
     if (d.tasksShowDone === false) showDone = false;
     render(await TaskStore.load());
     edge = await TasksEdge.load();
+    modal = await TasksModal.load();
     drawDockBtn();
+    drawModalKeys();
     showShortcut();
-    if (!inEdge) $("newTitle").focus();
+    if (!onPage) $("newTitle").focus();
     await watchPage();
-    if (inEdge) watchBusy(); else if (!inTab) announceDock();
+    if (inEdge) watchBusy(); else if (inModal) watchModal(); else if (!inTab) announceDock();
     takeFocusRequest((await chrome.storage.local.get(FOCUS_KEY))[FOCUS_KEY]);
   })();
 })();

@@ -165,6 +165,16 @@
   .row.prio:focus{background:color-mix(in srgb,var(--prio) 24%,var(--sel));box-shadow:inset 3px 0 0 var(--prio),inset 0 0 0 1px var(--accent)}
   li.done>.row.prio,li.na>.row.prio{background:color-mix(in srgb,var(--prio) 6%,transparent);box-shadow:inset 3px 0 0 color-mix(in srgb,var(--prio) 40%,transparent)}
   #menu .swatch{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+  #setModalKeys{flex-wrap:wrap}
+  #setModalMods{display:inline-flex;gap:8px}
+  #setModalMods label{white-space:nowrap}
+  #setModalNums .frow span.n{flex:1}
+  #setModalNums .frow span.u{flex:0 0 96px;font-size:11.5px}
+  #setModalKey{flex:0 0 90px!important}
+  #setModalNums .frow input{flex:0 0 80px;padding:3px 6px;font:inherit;border:1px solid #bbb;border-radius:3px}
+  #setModalNums .frow span.u{color:var(--muted)}
+  #setModalMore summary{cursor:pointer;margin:8px 0;color:var(--accent)}
+  body.modal{padding-top:8px}
   #setDialog h4{margin:12px 0 2px;font-size:12.5px;color:#333;border-bottom:1px solid var(--line);padding-bottom:2px}
   #levelList li{display:flex;align-items:center;gap:6px;margin:4px 0}
   #levelList input[type=color]{width:34px;height:24px;padding:0;border:1px solid #bbb;border-radius:3px;background:none;cursor:pointer}
@@ -247,6 +257,7 @@
     <button id="gearBtn" title="Settings: priorities, folding, timers">⚙</button>
     <button id="helpBtn" title="Show mouse and keyboard help">?</button>
     <button id="dockBtn" hidden></button>
+    <button id="closeBtn" hidden title="Close (Esc, or the pop-up shortcut)">✕</button>
     <button id="openTab" title="Open Tasks in a full browser tab">Tab ↗</button>
   </header>
   <nav id="tabs">
@@ -277,6 +288,7 @@
   <div class="hint">Hover a task (or select it) for its buttons: ⏱ timer, ⧉ copy, × remove, ⋯ everything else. Right-click opens the same ⋯ menu. Drag ⋮⋮ to move a task; drop it on the middle of another task to put it inside. Shortcut to open this panel: <span id="keys">not set</span> (change it at chrome://extensions/shortcuts).</div>
   <div id="help" hidden>
     <b>Auto-hide:</b> on web pages, rest the mouse on the <b>Tasks</b> tab at the edge to slide this out; it hides when you move away, but not while you're typing. <b>📌 Pin</b> keeps it open in the side panel, <b>Unpin</b> goes back. Side and sites are in ⚙ Settings.<br>
+    <b>Pop-up:</b> press <kbd id="helpModalKeys">Ctrl+Alt</kbd> (the keys together, then let go; or hold them, if you chose that) to show Tasks over the page you're on; Esc, a click outside or the same keys close it. The keys, how it opens, size and look are in ⚙ Settings.<br>
     <b>Focus:</b> ⋯ → Focus on this task (or <kbd>Alt+→</kbd>) shows just that task and its sub-tasks; the path at the top or ← (<kbd>Alt+←</kbd>) goes back up.<br>
     <b>Pages:</b> right-click a task → Connect to this page. When you open that page, the side panel switches to <b>This page</b> and shows that task; 🔗 opens the page.<br>
     <b>N/A:</b> ⋯ → Mark as N/A (or <kbd>Shift+Space</kbd>) marks a task as not needed without deleting it: it isn't counted, and its sub-tasks fold away. <b>Conditions:</b> right-click → Make it a condition; it then shows <b>✓ Yes</b> (its steps apply) and <b>N/A</b> (skip the whole branch). Saved in templates too.<br>
@@ -330,6 +342,24 @@
     <label class="frow">Side <select id="setEdgeSide"><option value="right">Right</option><option value="left">Left</option></select></label>
     <label class="frow"><input id="setEdgeAll" type="checkbox"> On all websites, not only the work sites</label>
     <p class="hint">Chrome asks for permission once. Refresh pages that were already open.</p>
+    <h4>Pop-up over the page</h4>
+    <label class="frow"><input id="setModalOn" type="checkbox"> Open Tasks over the page with a shortcut</label>
+    <div class="frow" id="setModalKeys">Shortcut <span id="setModalMods"></span> + <input id="setModalKey" type="text" placeholder="no key" spellcheck="false" autocomplete="off" title="Click here and press a key, like Space or K. Backspace = no key (the modifiers alone)."></div>
+    <p class="hint">With no key, press the modifiers together and let go (Ctrl+Alt: press both, let go). Ctrl+Alt with another key, like Ctrl+Alt+T, or with a click, never opens it. Or click the box and press a key to use, say, Ctrl+Alt+Space; Backspace clears it.</p>
+    <label class="frow">How <select id="setModalMode"></select></label>
+    <label class="frow"><input id="setModalAll" type="checkbox"> On all websites, not only the work sites</label>
+    <label class="frow"><span id="setModalCmdLabel">The Open Tasks shortcut</span> opens <select id="setModalCmd"></select></label>
+    <p class="hint">Esc or a click outside it closes it. Doesn't work on Chrome's own pages (chrome://, new tab, the Web Store), in the PDF viewer, or while you type in the address bar: Chrome gives extensions no keys there. Turn off the Tasks tab above if you only want the pop-up.</p>
+    <details id="setModalMore">
+      <summary>Size, look and timing…</summary>
+      <label class="frow">Where <select id="setModalPos"></select></label>
+      <div id="setModalNums"></div>
+      <label class="frow"><input id="setModalEsc" type="checkbox"> Esc closes it</label>
+      <label class="frow"><input id="setModalOutside" type="checkbox"> A click outside it closes it</label>
+      <label class="frow"><input id="setModalStay" type="checkbox"> Hold mode: let go with the mouse on it and it stays open (click in it to use it)</label>
+      <label class="frow"><input id="setModalAltGr" type="checkbox"> Ignore AltGr (it counts as Ctrl+Alt on many keyboards)</label>
+      <button id="setModalReset" class="small">Back to the usual</button>
+    </details>
     <h4>Priorities</h4>
     <p class="hint">Highest first. Right-click a task → Priority, or Alt+1, Alt+2… (Alt+0 = none). Templates keep each task's priority.</p>
     <ul id="levelList"></ul>
@@ -404,6 +434,7 @@
   <script src="timers.js"></script>
   <script src="acts-place.js"></script>
   <script src="edge-config.js"></script>
+  <script src="modal-config.js"></script>
   <script src="../alert/alert-config.js"></script>
   <script src="../stamp/stamp-format.js"></script>
   <script src="../vars/vars-core.js"></script>

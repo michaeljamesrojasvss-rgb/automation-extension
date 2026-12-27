@@ -21,6 +21,15 @@ importScripts("tasks/tasks-store.js", "tasks/timers.js");
 
   chrome.commands.onCommand.addListener((command, tab) => {
     if (command !== OPEN_COMMAND) return;
+    // Settings can make it open the pop-up over the page instead (modal-background.js); where the page has
+    // no pop-up (chrome:// pages, the Web Store, PDFs, sites not allowed) it falls back to the side panel or a tab.
+    const popup = tab && globalThis.TasksModalBg && TasksModalBg.settings().on && TasksModalBg.settings().command === "popup";
+    if (popup) {
+      chrome.tabs.sendMessage(tab.id, { type: TasksModal.MSG.TOGGLE }, { frameId: 0 })
+        .catch(() => chrome.sidePanel ? chrome.sidePanel.open({ windowId: tab.windowId }) : Promise.reject())
+        .catch(() => openInTab());
+      return;
+    }
     if (!tab || !chrome.sidePanel) { openInTab(); return; }
     chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => openInTab());
   });
