@@ -36,6 +36,7 @@
 
   if (inTab) { document.body.classList.add("tab"); $("openTab").hidden = true; $("tabPage").hidden = true; }
   let settings = TaskTimers.normSettings();
+  let pvars = PageVars.normalize();              // page variables: {{name}} in a title shows its value
   let goPending = null;                          // { id, until }: show this task once the page switch settles
 
   const el = (tag, cls, text) => {
@@ -44,6 +45,19 @@
     if (text !== undefined) e.textContent = text;
     return e;
   };
+  // A title, with each {{name}} drawn as its page variable's value (see vars/vars-core.js).
+  function titleInto(t, text) {
+    t.replaceChildren();
+    if (!PageVars.hasVars(text)) { t.textContent = text; return t; }
+    for (const seg of PageVars.segments(text, pvars)) {
+      if (seg.text !== undefined) { t.append(seg.text); continue; }
+      const shown = seg.state === "live" || seg.state === "old" ? seg.var.value : seg.raw;
+      const c = el("span", "pv " + seg.state, shown);
+      c.title = PageVars.describe(seg.var);
+      t.append(c);
+    }
+    return t;
+  }
   const rowOf = id => document.querySelector(`.row[data-id="${CSS.escape(id)}"]`);
   const visibleRows = () => [...document.querySelectorAll("#lists .row")].filter(r => r.offsetParent);
   const save = fn => TaskStore.mutate(fn);
@@ -235,7 +249,7 @@
     if (kids) { tog.title = n.collapsed ? "Show sub-tasks" : "Hide sub-tasks"; tog.onclick = () => toggleCollapsed(n); }
     else tog.disabled = true;
 
-    const title = el("span", "title", n.title);
+    const title = titleInto(el("span", "title"), n.title);
     title.ondblclick = () => startEdit(n, title);
 
     const parts = [handle, tog, stateControl(n), title, ...tags(n), ...timerChip(n)];
@@ -327,7 +341,7 @@
     head.replaceChildren();
     const back = el("button", "back", "←");
     back.title = "Up one level (Alt+←)"; back.onclick = zoomOut;
-    const t = el("h2", z.done ? "done" : z.cancelled ? "na" : "", z.title);
+    const t = titleInto(el("h2", z.done ? "done" : z.cancelled ? "na" : ""), z.title);
     t.title = "Double-click to rename. Right-click for more.";
     t.ondblclick = () => startEdit(z, t);
     head.append(back, stateControl(z), t, ...tags(z));
@@ -534,6 +548,7 @@
   function startEdit(n, t) {
     if (!t) return;
     editingId = n.id;
+    t.textContent = n.title;                           // the text as written: {{name}}, not the values
     t.contentEditable = "plaintext-only";              // Shift+Enter = new line, Enter = save
     t.focus();
     document.getSelection().selectAllChildren(t);
@@ -545,7 +560,7 @@
       editingId = "";
       focusId = n.id;
       if (!cancelled && text.trim() && text.trim() !== n.title) await save(d => TaskStore.setTitle(d, n.id, text));
-      else t.textContent = n.title;
+      else titleInto(t, n.title);
       if (pendingDoc) { const d = pendingDoc; pendingDoc = null; render(d); }
       focusSelected();
     };
@@ -569,14 +584,24 @@
   }
 
   // Copies a task and everything under it as plain text (see TaskStore.outlineText).
+  // Copies with each {{name}} filled in from the page (read again first, briefly, so the value is fresh).
   async function copyItem(n) {
     const f = TaskStore.find(doc, n.id);
     if (!f) return;
-    const text = TaskStore.outlineText(f.node, settings.copyMarks);
+    let text = TaskStore.outlineText(f.node, settings.copyMarks);
+    let filled = null;
+    if (PageVars.hasVars(text)) {
+      await readVars(1200);
+      filled = PageVars.fill(text, pvars);
+      text = filled.text;
+    }
     try {
       await navigator.clipboard.writeText(text).catch(err => { if (!copyOldWay(text)) throw err; });
       const lines = text.split("\n").length;
-      toast(`Copied "${short(f.node.title.split("\n")[0])}"` + (lines > 1 ? ` (${lines} lines)` : ""));
+      const list = a => a.map(x => `{{${x}}}`).join(", ");
+      toast(`Copied "${short(PageVars.fill(f.node.title, pvars).text.split("\n")[0])}"` + (lines > 1 ? ` (${lines} lines)` : "") +
+        (filled && filled.missing.length ? `. No value yet for ${list(filled.missing)}, left as it is` : "") +
+        (filled && filled.old.length ? `. Used the last value seen for ${list(filled.old)} (its page isn't open)` : ""));
     } catch (err) {
       toast("Couldn't copy: " + err.message);
     }
@@ -726,7 +751,7 @@
         chip.dataset.due = n.timer.dueAt;
       }
       const main = el("div", "nmain");
-      const t = el("button", "ntitle", n.title);
+      const t = titleInto(el("button", "ntitle"), n.title);
       t.title = "Show this task";
       t.onclick = () => goToTask(n.id);
       const where = it.path.slice(0, -1).map(p => p.title).join(" › ");
@@ -1330,8 +1355,93 @@
   }
   TasksEdge.onChange(s => { edge = s; drawDockBtn(); });
 
+  // ---------------- page variables ----------------
+  // Asks the background to read the open tabs again; resolves when done, or after ms.
+  function readVars(ms = 4000) {
+    return Promise.race([
+      chrome.runtime.sendMessage({ type: PageVars.MSG.REFRESH }).catch(() => {}),
+      new Promise(r => setTimeout(r, ms))
+    ]);
+  }
+  const usesVars = () => {
+    const look = list => list.some(n => PageVars.hasVars(n.title) || look(n.children));
+    return look(doc.tasks);
+  };
+  // While this view is on screen and a task uses a variable, keep the values fresh (pages change without reloading).
+  setInterval(() => { if (document.visibilityState === "visible" && pvars.vars.length && usesVars()) readVars(); }, 10000);
+  addEventListener("focus", () => { if (pvars.vars.length && usesVars()) readVars(); });
+  PageVars.onChange(s => { pvars = s; redraw(); if ($("varDialog").open) drawVarDialog(); });
+
+  function drawVarDialog() {
+    const ul = $("varList");
+    ul.replaceChildren();
+    if (!pvars.vars.length) {
+      ul.append(el("li", "empty", "None yet. On any web page, right-click the value you want (a WO number, a name, a status) → Save as a {{variable}} for Tasks…"));
+      return;
+    }
+    const now = new Date();
+    for (const v of pvars.vars) {
+      const st = PageVars.state(v);
+      const li = el("li");
+      const main = el("div", "vmain");
+      const nm = el("button", "vname", `{{${v.name}}}`);
+      nm.title = "Copy {{" + v.name + "}} to paste into a task";
+      nm.onclick = async () => {
+        await navigator.clipboard.writeText(`{{${v.name}}}`).catch(() => copyOldWay(`{{${v.name}}}`));
+        toast(`Copied {{${v.name}}}: paste it into a task`);
+      };
+      const val = el("div", "vval " + st, st === "none" ? "No value yet" : v.value);
+      const where = v.seenTitle || v.title || v.host;
+      const info = el("div", "vinfo", st === "live" ? `Live from ${where}` :
+        st === "old" ? `Last seen ${PageVars.ago(v.seenAt, now)} on ${where}` + (v.blocked ? ` · Chrome doesn't let me read ${v.host}` : " · page not open") :
+        `From ${v.title || v.host}` + (v.blocked ? ` · Chrome doesn't let me read ${v.host}` : ""));
+      info.title = v.url;
+      main.append(nm, val, info);
+      const btns = el("div", "vbtns");
+      const b = (label, tip, fn, cls = "small") => { const x = el("button", cls, label); x.title = tip; x.onclick = fn; btns.append(x); };
+      if (v.blocked) b("Allow", `Let the extension read ${v.host} so this stays up to date`, () => allowSite(v), "small allow");
+      b("Open page", "Open the page it was saved from: " + v.url, () => openUrl(v.url));
+      b("Rename", "Rename it; tasks and templates that use it are updated too", () => renameVar(v));
+      b("Delete", "Delete it; tasks that use it show {{" + v.name + "}} again", () => deleteVar(v));
+      li.append(main, btns);
+      ul.append(li);
+    }
+  }
+  async function openVarDialog() {
+    pvars = await PageVars.load();
+    drawVarDialog();
+    $("varDialog").showModal();
+    readVars();
+  }
+  async function allowSite(v) {
+    const ok = await chrome.permissions.request({ origins: [PageVars.sitePattern(v.url)] }).catch(() => false);
+    toast(ok ? `Allowed ${v.host}. Reading it now.` : `Not allowed: {{${v.name}}} keeps its last value.`);
+    if (ok) readVars();
+  }
+  async function renameVar(v) {
+    const name = prompt(`New name for {{${v.name}}}`, v.name);
+    if (name === null || PageVars.same(name, v.name) && PageVars.cleanName(name) === v.name) return;
+    let out = null;
+    await PageVars.mutate(s => { out = PageVars.rename(s, v.id, name); return out.ok; });
+    if (!out || !out.ok) { alert((out && out.error) || "Couldn't rename it."); return; }
+    const r = out;
+    let tasks = 0, steps = 0;
+    await save(d => { tasks = PageVars.renameInTree(d.tasks, r.old, r.name); });
+    await TaskTemplates.mutate(d => { steps = PageVars.renameInTree(d.templates, r.old, r.name); });
+    toast(`Renamed to {{${r.name}}}` + (tasks || steps ? `; updated ${tasks} task${tasks === 1 ? "" : "s"}` + (steps ? ` and ${steps} template step${steps === 1 ? "" : "s"}` : "") : ""));
+  }
+  async function deleteVar(v) {
+    if (!confirm(`Delete {{${v.name}}}? Tasks that use it will show {{${v.name}}} again until you save one with that name.`)) return;
+    await PageVars.mutate(s => !!PageVars.remove(s, v.id));
+    toast(`Deleted {{${v.name}}}`);
+  }
+  $("varBtn").onclick = openVarDialog;
+  $("varClose").onclick = () => $("varDialog").close();
+  $("varRefresh").onclick = async () => { await readVars(); toast("Read the open tabs again."); };
+
   TaskStore.onChange(render);
   (async () => {
+    pvars = await PageVars.load();
     settings = await TaskTimers.loadSettings();
     const d = await chrome.storage.local.get("tasksShowDone");
     if (d.tasksShowDone === false) showDone = false;

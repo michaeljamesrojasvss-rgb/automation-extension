@@ -162,12 +162,37 @@
   #levelList input[type=text]{flex:1;padding:3px 6px;font:inherit;border:1px solid #bbb;border-radius:3px}
   #levelList .lkey{color:var(--muted);font-size:11px;width:38px}
   #levelList button,#setDialog .small{font-size:12px;padding:2px 7px;cursor:pointer;border:1px solid #ccc;background:#f6f6f6;border-radius:3px}
+  .pv{border-radius:3px;padding:0 3px;background:#e6f0fa;color:#0f548c;box-shadow:inset 0 -1px 0 #9fc0dd;white-space:pre-wrap}
+  .pv.old{background:#f3f3f3;color:#555;box-shadow:inset 0 -1px 0 #ccc;font-style:italic}
+  .pv.none,.pv.missing{background:#fff4d6;color:#8a6100;box-shadow:inset 0 -1px 0 #f0d58a;font-family:ui-monospace,monospace;font-size:12px}
+  li.done>.row>.title .pv{text-decoration:line-through}
+  #varBtn{font-family:ui-monospace,monospace}
+  #varDialog{border:1px solid #ccc;border-radius:6px;padding:14px;width:min(480px,92vw);box-shadow:0 8px 30px rgba(0,0,0,.25)}
+  #varDialog h3{margin:0 0 4px;font-size:15px}
+  #varDialog .hint{margin:0 0 10px}
+  #varList{max-height:55vh;overflow:auto;border:1px solid var(--line);border-radius:4px}
+  #varList li{display:flex;align-items:flex-start;gap:8px;padding:7px 8px;border-bottom:1px solid var(--line)}
+  #varList li:last-child{border-bottom:0}
+  #varList li.empty{display:block;color:var(--muted)}
+  .vmain{flex:1;min-width:0}
+  .vname{border:0;background:none;padding:0;font:600 12.5px ui-monospace,monospace;color:var(--accent);cursor:pointer}
+  .vname:hover{text-decoration:underline}
+  .vval{word-break:break-word;margin-top:2px}
+  .vval.old{color:#666;font-style:italic}
+  .vval.none{color:#8a6100}
+  .vinfo{color:var(--muted);font-size:11px;margin-top:1px;word-break:break-word}
+  .vbtns{flex:none;display:flex;flex-wrap:wrap;gap:3px;justify-content:flex-end;max-width:170px}
+  #varList button.small,#varDialog footer button{font-size:12px;padding:2px 7px;cursor:pointer;border:1px solid #ccc;background:#f6f6f6;border-radius:3px}
+  #varList button.allow{border-color:#e0b84f;background:#fff8e6}
+  #varDialog footer{display:flex;gap:6px;margin-top:10px}
+  #varDialog footer .grow{flex:1}
   [hidden]{display:none!important}
 </style></head>
 <body>
   <header>
     <h1>Tasks</h1>
     <button id="tplBtn" title="Add a ready-made checklist, or save a task as one">Templates ▾</button>
+    <button id="varBtn" title="Page variables: values read from web pages, for {{name}} in a task">{{ }}</button>
     <button id="gearBtn" title="Settings: priorities, folding, timers">⚙</button>
     <button id="helpBtn" title="Show mouse and keyboard help">?</button>
     <button id="dockBtn" hidden></button>
@@ -206,6 +231,7 @@
     <b>N/A:</b> ⋯ → Mark as N/A (or <kbd>Shift+Space</kbd>) marks a task as not needed without deleting it: it isn't counted, and its sub-tasks fold away. <b>Conditions:</b> right-click → Make it a condition; it then shows <b>✓ Yes</b> (its steps apply) and <b>N/A</b> (skip the whole branch). Saved in templates too.<br>
     <b>Parents:</b> when the last open sub-task is done (or N/A), its parent is marked done too; re-open a sub-task and the parent opens again. Turn this off in ⚙ Settings.<br>
     <b>Lines and notes:</b> <kbd>Shift+Enter</kbd> starts a new line while typing. Right-click → Turn into a note (<kbd>Alt+N</kbd>) makes a plain bullet: no tick box, not counted. ⧉ (<kbd>Ctrl+C</kbd>) copies an item with everything under it as text.<br>
+    <b>Page variables:</b> right-click part of any web page → Save as a {{variable}} for Tasks…, name it (say <i>WO number</i>), then write <code>{{WO number}}</code> in a task. The task shows the value from the open page (grey if its page isn't open: the last value seen), and ⧉ copies it filled in. <b>{{ }}</b> at the top lists them to rename or delete.<br>
     <b>Priority:</b> right-click → Priority, or <kbd>Alt+1</kbd> <kbd>Alt+2</kbd> <kbd>Alt+3</kbd> (<kbd>Alt+0</kbd> none) colours the task; the levels and colours are in ⚙ Settings.<br>
     <b>Timers:</b> ⏱ on a task starts one (quick lengths, any length, or a time like 3:30 pm); it counts down on the row. When it's due you get a notification with two snooze buttons, or Done and Snooze… (choose in ⚙ Settings), and <b>Up next</b> lists overdue timers first. Plan a timer (⏱ → Plan a timer) to have it start by itself when the task above is done or N/A - saved with templates.<br>
     <b>Recurring:</b> ⏱ → <b>↻ Repeat</b> (say how often, like 15) makes a task recurring: ticking it finishes this round only - the task stays open, its sub-tasks open again, and its timer starts again from the tick. ↻ shows on the row; click it to change how often, stop repeating, or mark it <b>Done for good</b>. Undo right after a tick puts it back.<br>
@@ -278,11 +304,22 @@
     </footer>
     <input id="tplFile" type="file" accept=".json,application/json" hidden>
   </dialog>
+  <dialog id="varDialog">
+    <h3>Page variables</h3>
+    <p class="hint">Right-click anything on a web page → <b>Save as a {{variable}} for Tasks…</b> and give it a name. Then write <code>{{name}}</code> in a task: the task shows the value from the page, and ⧉ copies the text with the value filled in. Blue = read from an open tab now, grey = the last value seen (its page isn't open), yellow = no value yet.</p>
+    <ul id="varList"></ul>
+    <footer>
+      <button id="varRefresh" title="Read the open tabs again">Read the tabs again</button>
+      <span class="grow"></span>
+      <button id="varClose">Close</button>
+    </footer>
+  </dialog>
   <div id="undo" hidden><span></span><button>Undo</button></div>
   <script src="tasks-store.js"></script>
   <script src="templates-store.js"></script>
   <script src="timers.js"></script>
   <script src="edge-config.js"></script>
   <script src="../alert/alert-config.js"></script>
+  <script src="../vars/vars-core.js"></script>
   <script src="tasks.js"></script>
 </body></html>

@@ -1,0 +1,132 @@
+// Page variables.   Run from the extension folder:  node --test vars/test/*.test.js
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const P = require("../vars-core.js");
+
+const pick = (o = {}) => Object.assign({ name: "WO number", url: "https://www.servicechannel.com/sc/wo/workorders/12345?x=1#top", title: "WO 12345",
+  chain: ["html > body > div:nth-of-type(2) > span"], label: "WO #", labelHow: "prev", strong: false, tag: "span", value: "  12345 \n" }, o);
+const storeWith = (...picks) => { const s = P.normalize(); picks.forEach(p => P.put(s, pick(p))); return s; };
+
+test("names: {{X}} in any spacing, once each, in order; bad names are ignored", () => {
+  assert.deepEqual(P.names("This is {{X}} and {{ wo  number }}, again {{x}}; not {{}} or {{a{b}}"), ["X", "wo number"]);
+  assert.equal(P.hasVars("plain text"), false);
+  assert.equal(P.cleanName("{{ WO # }}"), "WO #");
+  assert.equal(P.cleanName("bad/name"), "");
+  assert.equal(P.cleanName("x".repeat(41)), "");
+  assert.ok(P.same("WO Number", "wo number"));
+});
+
+test("put saves a picked element; the same name replaces it and keeps its id", () => {
+  const s = P.normalize();
+  const a = P.put(s, pick(), new Date("2026-12-27T10:00:00Z"));
+  assert.ok(a.ok && !a.replaced);
+  assert.deepEqual([a.var.host, a.var.path, a.var.value, a.var.live], ["www.servicechannel.com", "/sc/wo/workorders/12345", "12345", true]);
+  const b = P.put(s, pick({ name: "wo NUMBER", value: "999" }));
+  assert.ok(b.replaced);
+  assert.equal(s.vars.length, 1);
+  assert.equal(s.vars[0].id, a.var.id);
+  assert.equal(s.vars[0].value, "999");
+  assert.equal(P.put(s, pick({ name: "a/b" })).ok, false);
+  assert.equal(P.put(s, pick({ url: "chrome://settings" })).ok, false);
+  assert.equal(P.put(s, pick({ chain: [] })).ok, false);
+});
+
+test("normalize drops broken and duplicate entries and keeps what matters", () => {
+  const s = P.normalize({ vars: [{ name: "A", chain: ["x"], value: "1" }, { name: "a", value: "2" }, null, { name: "" }, { name: "B/C" }] });
+  assert.equal(s.vars.length, 1);
+  assert.equal(s.vars[0].value, "1");
+  assert.deepEqual(P.normalize(undefined), { vars: [] });
+});
+
+test("fill: live values, last-seen values, and names with no value left as written", () => {
+  const s = storeWith({ name: "X", value: "Open" }, { name: "Store", value: "Dollar Tree #42" }, { name: "Empty", value: "" });
+  s.vars[1].live = false;                                  // its page isn't open now
+  const r = P.fill("Status {{x}} at {{ Store }}; {{Empty}} and {{Nope}}", s);
+  assert.equal(r.text, "Status Open at Dollar Tree #42; {{Empty}} and {{Nope}}");
+  assert.deepEqual(r.old, ["Store"]);
+  assert.deepEqual(r.missing, ["Empty", "Nope"]);
+  assert.deepEqual(P.fill("no vars here", s), { text: "no vars here", old: [], missing: [] });
+});
+
+test("segments cut a title into text and variables, with their state", () => {
+  const s = storeWith({ name: "X", value: "42" });
+  const seg = P.segments("This is {{X}}, {{Y}}.", s);
+  assert.deepEqual(seg.map(x => x.text ?? `[${x.name}:${x.state}]`), ["This is ", "[X:live]", ", ", "[Y:missing]", "."]);
+  assert.equal(seg[1].var.value, "42");
+});
+
+test("rename: unique names only; renameInText / renameInTree update {{old}} anywhere", () => {
+  const s = storeWith({ name: "X" }, { name: "Y" });
+  assert.equal(P.rename(s, s.vars[0].id, "y").ok, false);
+  assert.equal(P.rename(s, s.vars[0].id, "bad/").ok, false);
+  const r = P.rename(s, s.vars[0].id, "WO number");
+  assert.deepEqual([r.ok, r.old, r.name], [true, "X", "WO number"]);
+  assert.deepEqual(P.renameInText("a {{ x }} b {{X}} c {{Y}}", "X", "WO number"), { text: "a {{WO number}} b {{WO number}} c {{Y}}", count: 2 });
+  const tasks = [{ title: "Call {{x}}", children: [{ title: "no", children: [{ title: "deep {{X}}", children: [] }] }] }];
+  assert.equal(P.renameInTree(tasks, "X", "Z"), 2);
+  assert.equal(tasks[0].children[0].children[0].title, "deep {{Z}}");
+  const templates = [{ id: "t", name: "T", steps: [{ title: "Step {{x}}", children: [{ title: "{{x}}" }] }] }];
+  assert.equal(P.renameInTree(templates, "X", "Z"), 2);
+  assert.equal(templates[0].steps[0].children[0].title, "{{Z}}");
+});
+
+test("remove and restore", () => {
+  const s = storeWith({ name: "A" }, { name: "B" }, { name: "C" });
+  const gone = P.remove(s, s.vars[1].id);
+  assert.deepEqual(s.vars.map(v => v.name), ["A", "C"]);
+  assert.ok(P.restore(s, gone));
+  assert.deepEqual(s.vars.map(v => v.name), ["A", "B", "C"]);
+  assert.equal(P.remove(s, "nope"), null);
+});
+
+test("the kind of page ignores ids and numbers in the path", () => {
+  assert.equal(P.shape("/sc/wo/workorders/12345"), P.shape("/sc/wo/workorders/67890"));
+  assert.equal(P.shape("/lightning/r/Case/500Dn00000AbCdE/view"), P.shape("/lightning/r/Case/500Dn00000XyZzZ/view"));
+  assert.notEqual(P.shape("/sc/wo/list"), P.shape("/sc/wo/workorders/1"));
+  const v = storeWith({}).vars[0];
+  assert.equal(P.specFor(v, "https://www.servicechannel.com/sc/wo/workorders/777").loose, true);
+  assert.equal(P.specFor(v, "https://www.servicechannel.com/sc/dashboard").loose, false);
+});
+
+test("tabs are read best first: the tab you're on, the same kind of page, the same site; never other sites", () => {
+  const v = storeWith({}).vars[0];
+  const tabs = [
+    { id: 1, url: "https://other.com/sc/wo/workorders/1", active: true, windowId: 1, lastAccessed: 99 },
+    { id: 2, url: "https://www.servicechannel.com/sc/dashboard", active: false, windowId: 1, lastAccessed: 50 },
+    { id: 3, url: "https://www.servicechannel.com/sc/wo/workorders/888", active: false, windowId: 1, lastAccessed: 10 },
+    { id: 4, url: "https://www.servicechannel.com/sc/search", active: true, windowId: 2, lastAccessed: 5 },
+    { id: 5, url: "https://www.servicechannel.com/sc/wo/workorders/999", active: false, windowId: 2, lastAccessed: 20 },
+    { id: 6, url: "chrome://newtab", active: false, windowId: 1 }
+  ];
+  assert.deepEqual(P.tabsFor(v, tabs, 2).map(t => t.id), [4, 5, 3, 2]);
+  assert.deepEqual(P.tabsFor(v, tabs, 1).map(t => t.id), [5, 3, 2, 4]);
+});
+
+test("applyReads: found values go live, the rest keep their last value; blocked is noted", () => {
+  const s = storeWith({ name: "A", value: "1" }, { name: "B", value: "2" }, { name: "C", value: "" });
+  const [a, b, c] = s.vars;
+  const t0 = new Date("2026-12-27T10:00:00Z");
+  a.seenAt = b.seenAt = t0.toISOString();
+  assert.equal(P.applyReads(s, { [a.id]: { value: " 1 ", url: "u", title: "T" } }, new Set([c.id]), new Date(t0.getTime() + 1000)), true);
+  assert.deepEqual([a.value, a.live, b.value, b.live, c.blocked], ["1", true, "2", false, true]);
+  assert.deepEqual([P.state(a), P.state(b), P.state(c), P.state(null)], ["live", "old", "none", "missing"]);
+  // reading the same value again a moment later needs no save
+  assert.equal(P.applyReads(s, { [a.id]: { value: "1", url: "u", title: "T" } }, new Set([c.id]), new Date(t0.getTime() + 5000)), false);
+  // a new value does
+  assert.equal(P.applyReads(s, { [a.id]: { value: "7", url: "u", title: "T" } }, new Set([c.id]), new Date(t0.getTime() + 6000)), true);
+  assert.equal(a.value, "7");
+});
+
+test("values are one tidy line, not too long; tooltips say where the value is from", () => {
+  assert.equal(P.cleanValue("  a\n\n b\u00a0c "), "a b c");
+  assert.equal(P.cleanValue("x".repeat(900)).length, 500);
+  const s = storeWith({ name: "X", value: "42" });
+  assert.match(P.describe(s.vars[0]), /= 42\nRead from an open tab/);
+  s.vars[0].live = false;
+  assert.match(P.describe(s.vars[0]), /Last seen .* Not on an open tab/);
+  s.vars[0].blocked = true;
+  assert.match(P.describe(s.vars[0]), /doesn't let me read www\.servicechannel\.com/);
+  assert.match(P.describe(null), /right-click/);
+  assert.equal(P.sitePattern("https://a.b.com/x?y"), "https://a.b.com/*");
+  assert.equal(P.sitePattern("chrome://x"), "");
+});
