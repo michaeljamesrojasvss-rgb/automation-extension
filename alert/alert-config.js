@@ -1,6 +1,6 @@
-// Where the extension's alerts pop up (Settings > Notifications, and Tasks > Settings).
-// Chrome's own notifications always go where Windows puts them, so for any other place the extension shows
-// its alerts in a small window of its own (alert/alert.html), placed at that spot of your main monitor
+// How and where the extension's alerts pop up (Settings > Notifications, and Tasks > Settings).
+// Chrome's own notifications (the old way) always go where Windows puts them, so the new way shows
+// the alerts in a small window of its own (alert/alert.html), placed at that spot of your main monitor
 // (or of the monitor you last used Chrome on, if you choose that). Loaded by background.js with importScripts, by pages with a <script> tag; node tests require() it.
 (root => {
   const STORAGE_KEY = "alertSettings";
@@ -11,23 +11,28 @@
     "bottom-right": "Bottom right",
     "top-center": "Top middle",
     "bottom-center": "Bottom middle",
-    "center": "Middle of the screen",
-    "system": "Windows notification (where Windows puts it)"
+    "center": "Middle of the screen"
   };
+  // "window": the extension's own window at the chosen place; "system": Chrome's usual Windows notifications
+  // (the old way: shown above every app and on every virtual desktop, but Windows decides where).
+  const STYLES = { window: "New way: the extension's own window, at the place you choose", system: "Old way: Windows notifications" };
   const SCREENS = { primary: "Main monitor", chrome: "The monitor I last used Chrome on" };
-  const DEFAULTS = { position: "bottom-left", screen: "primary", front: false };
+  const DEFAULTS = { style: "window", position: "bottom-left", screen: "primary", front: false };
   const MARGIN = 16;                 // gap between the alert window and the edge of the screen
   const WIDTH = 380;
 
   function norm(s) {
     const src = s && typeof s === "object" ? s : {};
+    const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
     return {
-      position: Object.prototype.hasOwnProperty.call(POSITIONS, src.position) ? src.position : DEFAULTS.position,
+      // v4.13-v4.15 kept the old way as position "system"
+      style: has(STYLES, src.style) ? src.style : src.position === "system" ? "system" : DEFAULTS.style,
+      position: has(POSITIONS, src.position) ? src.position : DEFAULTS.position,
       screen: Object.prototype.hasOwnProperty.call(SCREENS, src.screen) ? src.screen : DEFAULTS.screen,
       front: src.front === true
     };
   }
-  const usesWindow = s => norm(s).position !== "system";
+  const usesWindow = s => norm(s).style === "window";
 
   // Rough outer height for n alerts before the window measures itself (title bar + a card each).
   const estimateHeight = n => 40 + Math.max(1, n) * 112;
@@ -66,7 +71,7 @@
   async function load() { return norm((await chrome.storage.local.get(STORAGE_KEY))[STORAGE_KEY]); }
   const save = s => chrome.storage.local.set({ [STORAGE_KEY]: norm(s) });
 
-  const api = { STORAGE_KEY, POSITIONS, SCREENS, DEFAULTS, MARGIN, WIDTH, norm, usesWindow, estimateHeight, displayFor, place, keepEdge, load, save };
+  const api = { STORAGE_KEY, POSITIONS, STYLES, SCREENS, DEFAULTS, MARGIN, WIDTH, norm, usesWindow, estimateHeight, displayFor, place, keepEdge, load, save };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.AlertConfig = api;
 })(typeof self !== "undefined" ? self : this);

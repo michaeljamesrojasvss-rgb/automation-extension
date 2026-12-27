@@ -7,11 +7,16 @@ const area = { left: 0, top: 0, width: 1920, height: 1040 };   // a 1080p monito
 const size = { width: 380, height: 200 };
 
 test("default is bottom left, unknown values fall back", () => {
-  assert.deepEqual(A.norm(undefined), { position: "bottom-left", screen: "primary", front: false });
-  assert.deepEqual(A.norm({ position: "nowhere", screen: "x", front: "yes" }), { position: "bottom-left", screen: "primary", front: false });
-  assert.deepEqual(A.norm({ position: "top-right", screen: "chrome", front: true }), { position: "top-right", screen: "chrome", front: true });
-  assert.equal(A.usesWindow({ position: "system" }), false);
+  assert.deepEqual(A.norm(undefined), { style: "window", position: "bottom-left", screen: "primary", front: false });
+  assert.deepEqual(A.norm({ style: "x", position: "nowhere", screen: "x", front: "yes" }), { style: "window", position: "bottom-left", screen: "primary", front: false });
+  assert.deepEqual(A.norm({ style: "system", position: "top-right", screen: "chrome", front: true }), { style: "system", position: "top-right", screen: "chrome", front: true });
+  assert.equal(A.usesWindow({ style: "system" }), false);
   assert.equal(A.usesWindow({}), true);
+});
+
+test("the old way saved by v4.13-v4.15 (position system) still means Windows notifications", () => {
+  assert.deepEqual(A.norm({ position: "system", front: false }), { style: "system", position: "bottom-left", screen: "primary", front: false });
+  assert.equal(A.usesWindow({ position: "system" }), false);
 });
 
 test("place puts the window in each corner, inside the margin", () => {

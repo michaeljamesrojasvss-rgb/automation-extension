@@ -152,16 +152,19 @@
   </div>
   <div id="viewAlerts" hidden>
     <h2>Notifications</h2>
-    <p class="help">Where the extension's alerts pop up: task timers (with their two buttons), and messages from Circle to Copilot and Read aloud.
-      They show in a small window of the extension's own, styled like a notification. Chrome always gives that window a title bar, and it can't
-      stay above apps that are set to always be on top (like 3CX).</p>
-    <p class="help">Choose "Windows notification" to get Chrome's usual notifications instead. Those show above everything, but Windows decides
-      where they go (bottom right of the main monitor), so the place can't be changed for them.</p>
+    <p class="help">How the extension's alerts pop up: task timers (with their two buttons), inbox alerts, and messages from Circle to Copilot and Read aloud.</p>
+    <div id="astyles"></div>
+    <p class="help" style="margin-left:22px">Old way: Chrome's usual Windows notifications. They show above every app (3CX too) and on whichever virtual desktop
+      you're on, but Windows decides where they go (bottom right of the main monitor).<br>
+      New way: a small window of the extension's own, styled like a notification, at the place you choose. Chrome gives it a title bar, can't keep it
+      above always-on-top apps like 3CX, and can't choose a virtual desktop for it, so it may show on the desktop where Chrome was last used.</p>
+    <div id="awinopts">
     <div class="row"><label>Show alerts at <select id="apos"></select></label></div>
     <div class="row"><label>On <select id="ascreen"></select></label></div>
     <div class="row"><label><input type="checkbox" id="afront"> Bring the alert window in front and give it the keyboard focus</label></div>
     <p class="help">Off: the alert opens without taking the focus from what you are typing, and its taskbar button flashes. On: it comes in front of
       ordinary windows, but still not in front of always-on-top apps.</p>
+    </div>
     <div class="row"><button class="act" id="atest" type="button">Show a test alert</button><span id="aflash" style="color:#2a7a2a"></span></div>
   </div>
   <script src="settings.js"></script>
