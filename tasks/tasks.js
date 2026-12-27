@@ -282,13 +282,13 @@
     more.tabIndex = -1; more.title = "More: focus, add sub-task, N/A, priority, move… (same as right-click)";
     more.onclick = () => { row.focus(); const r = more.getBoundingClientRect(); showMenu(r.right - 210, r.bottom + 2, n); };
     const acts = el("span", "acts");
-    acts.append(tim, copy, del, more);
+    acts.append(tim, copy, del);
+    const slot = el("span", "moreslot");               // a small fixed slot at the row's end, always there
+    slot.append(more);
 
-    row.append(...parts, count, acts);
+    row.append(...parts, count, slot, acts);
     row.onmouseenter = () => placeActs(row);
     row.addEventListener("focusin", () => placeActs(row));
-    row.onmouseleave = () => { if (!row.matches(":focus-within")) unplaceActs(row); };
-    row.addEventListener("focusout", () => setTimeout(() => { if (!row.matches(":hover, :focus-within")) unplaceActs(row); }, 0));
     row.onfocus = () => { focusId = n.id; };
     row.onkeydown = e => rowKey(e, n);
     row.oncontextmenu = e => { e.preventDefault(); row.focus(); showMenu(e.clientX, e.clientY, n); };
@@ -308,19 +308,20 @@
     return li;
   }
 
-  // The hover buttons go where they cover nothing of the row: the free gap furthest right on the
-  // first line that has room, else a line of their own under the row (which grows to hold them).
-  // See acts-place.js. Placed each time they show, and again when the row or the panel changes.
+  // The floating hover buttons (⏱ ⧉ ×) take no room, so hovering never changes a row's size or
+  // moves text. They show only in a free gap of the row where they cover nothing (acts-place.js);
+  // with no free gap they stay hidden and the ⋯ button (fixed slot, same actions in its menu) remains.
+  // Placed each time they show, and again when the row or the panel changes.
   function placeActs(row) {
     const acts = row.querySelector(":scope > .acts");
-    if (!acts) return;
-    row.style.paddingBottom = "";                      // measure the row as it is without them
-    if (!acts.offsetWidth) return;                     // not showing (e.g. while renaming)
+    if (!acts || !acts.offsetWidth) return;            // not showing (e.g. while renaming)
     const rr = row.getBoundingClientRect();
     const rel = r => ({ left: r.left - rr.left, top: r.top - rr.top, right: r.right - rr.left, bottom: r.bottom - rr.top });
     const boxes = [];
+    let minX = 2;
     for (const c of row.children) {
       if (c === acts || c.hidden) continue;
+      if (c.classList.contains("title")) minX = c.getBoundingClientRect().left - rr.left;
       if (c.classList.contains("title")) {             // each line of text, not the whole stretched box
         const range = document.createRange();
         range.selectNodeContents(c);
@@ -330,13 +331,10 @@
         if (r.width && r.height) boxes.push(rel(r));
       }
     }
-    const p = ActsPlace.place({ width: rr.width, height: rr.height }, { w: acts.offsetWidth, h: acts.offsetHeight }, boxes);
-    acts.style.left = p.left + "px";
-    acts.style.top = p.top + "px";
-    acts.style.right = "auto";
-    if (p.reserve) row.style.paddingBottom = parseFloat(getComputedStyle(row).paddingBottom) + p.reserve + "px";
+    const p = ActsPlace.place({ width: rr.width, height: rr.height }, { w: acts.offsetWidth, h: acts.offsetHeight }, boxes, minX);
+    acts.classList.toggle("placed", !!p);
+    if (p) { acts.style.left = p.left + "px"; acts.style.top = p.top + "px"; }
   }
-  function unplaceActs(row) { row.style.paddingBottom = ""; }
   // Rows whose buttons show right now (under the mouse, or selected).
   const placeShown = () => document.querySelectorAll("#lists .row:hover, #lists .row:focus-within").forEach(placeActs);
 
@@ -585,7 +583,6 @@
   function startEdit(n, t) {
     if (!t) return;
     editingId = n.id;
-    const er = t.closest(".row"); if (er) unplaceActs(er);   // the buttons hide while renaming
     t.textContent = n.title;                           // the text as written: {{name}}, not the values
     t.contentEditable = "plaintext-only";              // Shift+Enter = new line, Enter = save
     t.focus();
