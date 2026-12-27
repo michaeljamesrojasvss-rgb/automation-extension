@@ -4,7 +4,8 @@
 //   step: { title, notes?, note?: true (a plain bullet), priority?: "<level id>", condition?: true, children?: [step], timer?: {...}, askWhenDone?: {question, label, required} }
 //   condition: an "if" step - shown with Yes / N/A buttons; Yes opens its sub-tasks, N/A cancels the branch.
 // A template's steps become the sub-tasks of one new task, which remembers the template's id (node.template),
-// so the template can later be updated from that task ("Update template from this task"). "timer" and "askWhenDone" are kept as they are
+// so the template can later be updated from that task or any row under it ("Update template from this task").
+// Older tasks without that id are matched by guess(), or the person picks the template. "timer" and "askWhenDone" are kept as they are
 // (in the task's autoTimer / askOnDone) for the timer phase to use.
 // Templates shipped in tasks/task-templates.default.json are added once each (by id); deleting one keeps it deleted.
 // The functions above "storage" are pure and unit-tested in tasks/test/.
@@ -106,6 +107,27 @@ globalThis.TaskTemplates = globalThis.TaskTemplates || (() => {
     else d.templates.push(structuredClone(before));
   }
 
+  // The template a task most likely came from, for tasks that don't remember theirs (added before v4.10):
+  // a template with the task's name, else the one whose steps best match the task's sub-tasks (at least half). null if none.
+  function guess(d, node) {
+    if (!node) return null;
+    const key = t => String(t ?? "").trim().toLowerCase();
+    const named = d.templates.find(t => key(t.name) === key(node.title));
+    if (named) return named;
+    const mine = new Set((node.children || []).map(c => key(c.title)).filter(Boolean));
+    if (!mine.size) return null;
+    let best = null, bestScore = 0;
+    d.templates.forEach(t => {
+      const theirs = new Set(t.steps.map(s => key(s.title)));
+      if (!theirs.size) return;
+      let both = 0;
+      mine.forEach(k => { if (theirs.has(k)) both++; });
+      const score = both / new Set([...mine, ...theirs]).size;
+      if (score > bestScore) { best = t; bestScore = score; }
+    });
+    return bestScore >= 0.5 ? best : null;
+  }
+
   // Number of steps in a template, at every level.
   const countSteps = steps => (steps || []).reduce((n, s) => n + 1 + countSteps(s.children), 0);
 
@@ -167,6 +189,6 @@ globalThis.TaskTemplates = globalThis.TaskTemplates || (() => {
     });
   }
 
-  return { STORAGE_KEY, normalize, fromNode, toNode, byName, put, updateFrom, restore, countSteps, rename, remove, importInto, mergeDefaults, load, save, mutate, onChange };
+  return { STORAGE_KEY, normalize, fromNode, toNode, byName, put, updateFrom, restore, countSteps, guess, rename, remove, importInto, mergeDefaults, load, save, mutate, onChange };
 })();
 if (typeof module !== "undefined") module.exports = globalThis.TaskTemplates;

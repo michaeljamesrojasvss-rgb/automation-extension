@@ -183,3 +183,15 @@ test("countSteps counts every level", () => {
   assert.equal(TT.countSteps([{ title: "a", children: [{ title: "b" }, { title: "c", children: [{ title: "d" }] }] }]), 4);
   assert.equal(TT.countSteps(undefined), 0);
 });
+
+test("guess finds an older task's template by name, then by matching steps", () => {
+  const d = { templates: [
+    { id: "a", name: "Snow", steps: [{ title: "Call provider" }, { title: "Log it" }] },
+    { id: "b", name: "Leak", steps: [{ title: "Shut valve" }, { title: "Call plumber" }, { title: "Log it" }] }
+  ] };
+  const node = (title, kids) => Object.assign(T.newNode(title), { children: kids.map(k => T.newNode(k)) });
+  assert.equal(TT.guess(d, node(" snow ", [])).id, "a");
+  assert.equal(TT.guess(d, node("WO 55 - some page", ["Shut valve", "Call plumber", "Log it", "Extra"])).id, "b");
+  assert.equal(TT.guess(d, node("Something else", ["Log it", "One", "Two"])), null);
+  assert.equal(TT.guess(d, node("Empty", [])), null);
+});
