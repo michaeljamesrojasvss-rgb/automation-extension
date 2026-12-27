@@ -48,12 +48,12 @@
   // A title, with each {{name}} drawn as its page variable's value (see vars/vars-core.js).
   function titleInto(t, text) {
     t.replaceChildren();
-    if (!PageVars.hasVars(text)) { t.textContent = text; return t; }
+    if (!PageVars.hasTokens(text)) { t.textContent = text; return t; }
     for (const seg of PageVars.segments(text, pvars)) {
       if (seg.text !== undefined) { t.append(seg.text); continue; }
-      const shown = seg.state === "live" || seg.state === "old" ? seg.var.value : seg.raw;
+      const shown = seg.state === "live" || seg.state === "old" ? seg.var.value : seg.state === "clock" ? seg.value : seg.raw;
       const c = el("span", "pv " + seg.state, shown);
-      c.title = PageVars.describe(seg.var);
+      c.title = seg.state === "clock" || seg.state === "bad" ? PageVars.describeClock(seg, pvars.clock) : PageVars.describe(seg.var);
       t.append(c);
     }
     return t;
@@ -630,8 +630,8 @@
     if (!f) return;
     let text = TaskStore.outlineText(f.node, settings.copyMarks);
     let filled = null;
-    if (PageVars.hasVars(text)) {
-      await readVars(1200);
+    if (PageVars.hasTokens(text)) {
+      if (PageVars.hasVars(text)) await readVars(1200);
       filled = PageVars.fill(text, pvars);
       text = filled.text;
     }
@@ -640,7 +640,7 @@
       const lines = text.split("\n").length;
       const list = a => a.map(x => `{{${x}}}`).join(", ");
       toast(`Copied "${short(PageVars.fill(f.node.title, pvars).text.split("\n")[0])}"` + (lines > 1 ? ` (${lines} lines)` : "") +
-        (filled && filled.missing.length ? `. No value yet for ${list(filled.missing)}, left as it is` : "") +
+        (filled && filled.missing.length ? `. No value for ${list(filled.missing)}, left as it is` : "") +
         (filled && filled.old.length ? `. Used the last value seen for ${list(filled.old)} (its page isn't open)` : ""));
     } catch (err) {
       toast("Couldn't copy: " + err.message);
@@ -1413,9 +1413,55 @@
   // While this view is on screen and a task uses a variable, keep the values fresh (pages change without reloading).
   setInterval(() => { if (document.visibilityState === "visible" && pvars.vars.length && usesVars()) readVars(); }, 10000);
   addEventListener("focus", () => { if (pvars.vars.length && usesVars()) readVars(); });
+  // Built-in date / time variables: redraw when the minute changes, if a task uses one.
+  let shownMinute = Math.floor(Date.now() / 60000);
+  const usesClock = () => { const look = list => list.some(n => PageVars.usesClock(n.title) || look(n.children)); return look(doc.tasks); };
+  setInterval(() => {
+    const m = Math.floor(Date.now() / 60000);
+    if (m === shownMinute) return;
+    shownMinute = m;
+    if (usesClock()) redraw();
+    if ($("varDialog").open) drawClock();
+  }, 2000);
   PageVars.onChange(s => { pvars = s; redraw(); if ($("varDialog").open) drawVarDialog(); });
 
+  // The built-in ones, with today's values, and their default formats and time zone.
+  const CLOCK_EXAMPLES = ["DATE", "TIME", "NOW", "NOW:YYYY-MM-DD hh:mm A", "DATE:YYYY-MM-DD", "DATE:dddd, MMMM D", "DATE+1", "NOW @PH"];
+  function drawClock() {
+    const ul = $("clockList");
+    ul.replaceChildren();
+    for (const ex of CLOCK_EXAMPLES) {
+      const seg = PageVars.segments(`{{${ex}}}`, pvars)[0];
+      const li = el("li");
+      const nm = el("button", "vname", `{{${ex}}}`);
+      nm.title = PageVars.describeClock(seg, pvars.clock) + "\nClick to copy it, to paste into a task";
+      nm.onclick = async () => {
+        await navigator.clipboard.writeText(`{{${ex}}}`).catch(() => copyOldWay(`{{${ex}}}`));
+        toast(`Copied {{${ex}}}: paste it into a task`);
+      };
+      li.append(nm, el("span", "cval", seg.value || ""));
+      ul.append(li);
+    }
+  }
+  function drawClockSettings() {
+    const c = pvars.clock, zs = $("clockZone");
+    zs.replaceChildren(...PageVars.ZONES.map(z => Object.assign(el("option", "", z.label), { value: z.id })));
+    if (!PageVars.ZONES.some(z => z.id === c.zone)) zs.append(Object.assign(el("option", "", c.zone), { value: c.zone }));
+    zs.value = c.zone;
+    for (const k of ["date", "time", "now"]) $("clockFmt_" + k).value = c[k];
+  }
+  async function saveClock() {
+    const clock = { zone: $("clockZone").value };
+    for (const k of ["date", "time", "now"]) clock[k] = $("clockFmt_" + k).value.trim() || PageVars.CLOCK_DEFAULTS[k];
+    await PageVars.mutate(s => { s.clock = PageVars.normClock(clock); });
+    toast("Saved the date and time settings.");
+  }
+  $("clockZone").onchange = saveClock;
+  ["date", "time", "now"].forEach(k => { $("clockFmt_" + k).onchange = saveClock; });
+  $("clockReset").onclick = async () => { await PageVars.mutate(s => { s.clock = PageVars.normClock(); }); drawClockSettings(); toast("Back to the usual formats, US Eastern time."); };
+
   function drawVarDialog() {
+    drawClock();
     const ul = $("varList");
     ul.replaceChildren();
     if (!pvars.vars.length) {
@@ -1453,6 +1499,7 @@
   async function openVarDialog() {
     pvars = await PageVars.load();
     drawVarDialog();
+    drawClockSettings();
     $("varDialog").showModal();
     readVars();
   }

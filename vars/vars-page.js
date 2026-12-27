@@ -271,6 +271,7 @@
       ok.onclick = () => {
         const n = PageVars.cleanName(input.value);
         if (!n) { err.textContent = "Use letters, numbers, spaces, _ . - or # (up to 40)."; input.focus(); return; }
+        if (PageVars.isReserved(n)) { err.textContent = `{{${n.toUpperCase()}}} is built in (the date and time). Pick another name.`; input.focus(); return; }
         end({ name: n });
       };
       cancel.onclick = () => end(null);

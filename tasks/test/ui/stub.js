@@ -1,7 +1,9 @@
 // A stand-in for the chrome.* APIs so tasks.html runs as a plain page in a real browser (used by the *.check.js files).
 // Passed to page.addInitScript, so it must not use anything from this file's scope.
+// seed: the tasks, or { tasks, extra } where extra is more chrome.storage.local keys (e.g. pageVars).
 function stub(seed) {
-  const store = { tasks: { schemaVersion: 1, tasks: seed } };
+  const list = Array.isArray(seed) ? seed : seed.tasks;
+  const store = Object.assign({ tasks: { schemaVersion: 1, tasks: list } }, Array.isArray(seed) ? {} : seed.extra || {});
   const listeners = [];
   const ev = () => ({ addListener: f => listeners.push(f), removeListener() {}, hasListener: () => false });
   const deep = () => new Proxy(function () {}, {

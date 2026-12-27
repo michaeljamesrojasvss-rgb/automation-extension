@@ -35,7 +35,7 @@ test("normalize drops broken and duplicate entries and keeps what matters", () =
   const s = P.normalize({ vars: [{ name: "A", chain: ["x"], value: "1" }, { name: "a", value: "2" }, null, { name: "" }, { name: "B/C" }] });
   assert.equal(s.vars.length, 1);
   assert.equal(s.vars[0].value, "1");
-  assert.deepEqual(P.normalize(undefined), { vars: [] });
+  assert.deepEqual(P.normalize(undefined), { vars: [], clock: P.CLOCK_DEFAULTS });
 });
 
 test("fill: live values, last-seen values, and names with no value left as written", () => {
@@ -129,4 +129,61 @@ test("values are one tidy line, not too long; tooltips say where the value is fr
   assert.match(P.describe(null), /right-click/);
   assert.equal(P.sitePattern("https://a.b.com/x?y"), "https://a.b.com/*");
   assert.equal(P.sitePattern("chrome://x"), "");
+});
+
+// ---------------- built-in date and time ----------------
+const at = new Date("2026-12-27T14:07:05Z");          // 9:07 AM in New York (EST), 10:07 PM in Manila
+const clockStore = (clock) => Object.assign(P.normalize(), clock ? { clock: P.normClock(clock) } : {});
+
+test("{{DATE}}, {{TIME}}, {{NOW}}: the usual formats, US Eastern by default", () => {
+  const s = clockStore();
+  assert.equal(P.fill("{{DATE}} | {{TIME}} | {{NOW}} | {{today}}", s, at).text, "12/27/2026 | 09:07 AM | 2026-12-27 09:07 AM EST | 12/27/2026");
+});
+
+test("a format after a colon; z is the zone's short name, EST in winter and EDT in summer", () => {
+  const s = clockStore();
+  assert.equal(P.fill("{{NOW:YYYY-MM-DD hh:mm A}}", s, at).text, "2026-12-27 09:07 AM");
+  assert.equal(P.fill("{{DATE:dddd, MMMM D [at] h:mm a z}}", s, at).text, "Sunday, December 27 at 9:07 am EST");
+  assert.equal(P.fill("{{NOW}}", s, new Date("2026-07-04T14:07:00Z")).text, "2026-07-04 10:07 AM EDT");
+  assert.equal(P.fill("{{TIME:HH:mm:ss}}", s, at).text, "09:07:05");
+});
+
+test("a time zone after @ (short names or full names), and the default zone from the settings", () => {
+  const s = clockStore();
+  assert.equal(P.fill("{{NOW @PH}}", s, at).text, "2026-12-27 10:07 PM PHT");
+  assert.equal(P.fill("{{TIME:hh:mm A z @ct}}", s, at).text, "08:07 AM CST");
+  assert.equal(P.fill("{{TIME:HH:mm z @Europe/London}}", s, at).text, "14:07 GMT");
+  assert.equal(P.fill("{{NOW}}", clockStore({ zone: "Asia/Manila" }), at).text, "2026-12-27 10:07 PM PHT");
+  assert.equal(P.fill("{{DATE}}", clockStore({ zone: "UTC", date: "YYYY/MM/DD" }), at).text, "2026/12/27");
+  assert.equal(P.zoneOf("EDT"), "America/New_York");
+  assert.equal(P.zoneOf("Mars"), "");
+  assert.equal(P.normClock({ zone: "nowhere", date: "" }).zone, "America/New_York");
+});
+
+test("days from today; bad zones are left as written and reported", () => {
+  const s = clockStore();
+  assert.equal(P.fill("{{DATE+1}} {{DATE-1:YYYY-MM-DD}} {{NOW + 7 : MM/DD}}", s, at).text, "12/28/2026 2026-12-26 01/03");
+  const r = P.fill("Due {{NOW @Mars}}", s, at);
+  assert.equal(r.text, "Due {{NOW @Mars}}");
+  assert.deepEqual(r.missing, ["NOW @Mars"]);
+  const seg = P.segments("Due {{NOW @Mars}} / {{DATE}}", s, at);
+  assert.deepEqual(seg.filter(x => x.state).map(x => x.state), ["bad", "clock"]);
+  assert.match(P.describeClock(seg[1], s.clock), /Unknown time zone "Mars"/);
+  assert.match(P.describeClock(seg[3], s.clock), /= 12\/27\/2026\nBuilt in: the date now, US Eastern/);
+});
+
+test("built-in names are reserved: no page variable can take them, but names that only start with them can", () => {
+  const s = P.normalize();
+  assert.equal(P.put(s, pick({ name: "Date" })).ok, false);
+  assert.match(P.put(s, pick({ name: "now" })).error, /\{\{NOW\}\} is built in/);
+  assert.equal(P.put(s, pick({ name: "Date of visit" })).ok, true);
+  assert.equal(P.rename(s, s.vars[0].id, "TIME").ok, false);
+  assert.ok(P.isReserved("DATE:YYYY") && P.isReserved("now @ET") && P.isReserved("DATE+1") && !P.isReserved("Date of visit") && !P.isReserved("Nowhere"));
+  // page-variable lookups ignore built-ins; drawing sees both
+  assert.deepEqual(P.names("{{DATE}} {{WO}} {{NOW @ET}}"), ["WO"]);
+  assert.equal(P.hasVars("{{DATE}}"), false);
+  assert.equal(P.hasTokens("{{DATE}}"), true);
+  assert.equal(P.usesClock("{{WO}}"), false);
+  // a page variable saved as "date" before this version is dropped (the built-in wins)
+  assert.equal(P.normalize({ vars: [{ name: "date", chain: ["x"] }] }).vars.length, 0);
 });

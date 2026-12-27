@@ -11,6 +11,12 @@
 //   label / labelHow: the text next to the element (its caption) and where it sits, to find it if the page changed.
 //   live:    found in an open tab the last time the tabs were read.
 //   blocked: Chrome didn't let the extension read the page's tabs (no permission for that site).
+// Built-in (reserved) variables, filled in from the clock, never saved from a page:
+//   {{DATE}} 12/27/2026   {{TIME}} 09:07 AM   {{NOW}} 2026-12-27 09:07 AM EST   {{TODAY}} = {{DATE}}
+//   a format after a colon:  {{DATE:YYYY-MM-DD}}  {{NOW:YYYY-MM-DD hh:mm A}}  (letters as in Settings > Timestamp, plus z = EST / EDT)
+//   a time zone after @:     {{NOW @ET}}  {{TIME:hh:mm A z @Manila}}  (ET, CT, MT, PT, PH, UTC, local, or a name like Europe/London)
+//   days from today:         {{DATE+1}} tomorrow, {{DATE-1}} yesterday
+//   The default formats and time zone are in Tasks > {{ }} (stored as clock: { zone, date, time, now }).
 // Everything above "storage" is pure and unit-tested in vars/test/.
 globalThis.PageVars = globalThis.PageVars || (() => {
   const STORAGE_KEY = "pageVars";
@@ -18,6 +24,71 @@ globalThis.PageVars = globalThis.PageVars || (() => {
   const MAX_VALUE = 500;
   const RE = /\{\{\s*([^{}\n]+?)\s*\}\}/g;
   const isObj = v => !!v && typeof v === "object" && !Array.isArray(v);
+  const Fmt = () => globalThis.StampFormat || (typeof require !== "undefined" ? require("../stamp/stamp-format.js") : null);
+
+  // ---------------- built-in clock variables ----------------
+  const RESERVED = ["DATE", "TIME", "NOW", "TODAY"];
+  // "DATE", "date:YYYY", "NOW @ET", "DATE+1" are built in; "Date of visit" is a name like any other.
+  const isReserved = name => /^(DATE|TIME|NOW|TODAY)\s*($|[+\-:@])/i.test(String(name ?? "").trim());
+  const ZONES = [                                 // the choices in Tasks > {{ }}, and the short names you can write after @
+    { id: "America/New_York", label: "US Eastern (EST / EDT)", short: ["ET", "EST", "EDT", "EASTERN"] },
+    { id: "America/Chicago", label: "US Central (CST / CDT)", short: ["CT", "CST", "CDT", "CENTRAL"] },
+    { id: "America/Denver", label: "US Mountain (MST / MDT)", short: ["MT", "MST", "MDT", "MOUNTAIN"] },
+    { id: "America/Los_Angeles", label: "US Pacific (PST / PDT)", short: ["PT", "PST", "PDT", "PACIFIC"] },
+    { id: "Asia/Manila", label: "Philippines (PHT)", short: ["PH", "PHT", "PHST", "MANILA", "PHILIPPINES"] },
+    { id: "UTC", label: "UTC", short: ["UTC", "GMT", "Z"] },
+    { id: "local", label: "This computer's time zone", short: ["LOCAL"] }
+  ];
+  const CLOCK_DEFAULTS = { zone: "America/New_York", date: "MM/DD/YYYY", time: "hh:mm A", now: "YYYY-MM-DD hh:mm A z" };
+  const ZONE_NAMES = { "Asia/Manila": "PHT", UTC: "UTC" };   // where Chrome's own short name is only "GMT+8"
+
+  function validZone(z) {
+    if (z === "local") return true;
+    try { new Intl.DateTimeFormat("en-US", { timeZone: z }); return true; } catch { return false; }
+  }
+  // "ET" / "manila" / "Europe/London" / "local" -> a zone id, or "" if unknown.
+  function zoneOf(text) {
+    const t = String(text ?? "").trim();
+    if (!t) return "";
+    const known = ZONES.find(z => z.id.toLowerCase() === t.toLowerCase() || z.short.includes(t.toUpperCase()));
+    if (known) return known.id;
+    return t.includes("/") && validZone(t) ? new Intl.DateTimeFormat("en-US", { timeZone: t }).resolvedOptions().timeZone : "";
+  }
+  const zoneLabel = id => (ZONES.find(z => z.id === id) || { label: id }).label;
+  function normClock(raw) {
+    const c = Object.assign({}, CLOCK_DEFAULTS, isObj(raw) ? raw : {});
+    const out = {};
+    out.zone = zoneOf(c.zone) || CLOCK_DEFAULTS.zone;
+    for (const k of ["date", "time", "now"]) out[k] = typeof c[k] === "string" && c[k].trim() ? c[k].slice(0, 80) : CLOCK_DEFAULTS[k];
+    return out;
+  }
+
+  // The inside of {{...}} -> { base, days, pattern, zone } for a built-in one, or null. { error } when it is one but can't be read.
+  function parseReserved(inner) {
+    const m = /^(DATE|TIME|NOW|TODAY)\s*(?:([+-])\s*(\d{1,4}))?\s*(?::\s*([^@]*?))?\s*(?:@\s*(.+?))?\s*$/i.exec(String(inner ?? "").trim());
+    if (!m) return isReserved(inner) ? { error: `Couldn't read {{${String(inner).trim()}}}. Try {{DATE}}, {{DATE:YYYY-MM-DD}} or {{NOW @ET}}.` } : null;
+    const base = m[1].toUpperCase() === "TODAY" ? "DATE" : m[1].toUpperCase();
+    const out = { base, days: m[2] ? (m[2] === "-" ? -1 : 1) * Number(m[3]) : 0, pattern: m[4] ? m[4] : "", zone: "" };
+    if (m[5]) {
+      out.zone = zoneOf(m[5]);
+      if (!out.zone) out.error = `Unknown time zone "${m[5]}". Use ET, CT, MT, PT, PH, UTC, local, or a name like Europe/London.`;
+    }
+    return out;
+  }
+
+  // The text of a built-in variable at time `now`.
+  function clockValue(r, clock, now = new Date()) {
+    const c = normClock(clock);
+    const zone = r.zone || c.zone;
+    const date = new Date(now.getTime() + r.days * 86400000);
+    const F = Fmt();
+    const tz = zone === "local" ? Intl.DateTimeFormat().resolvedOptions().timeZone : zone;
+    const parts = F.zonedParts(date, tz);
+    const zname = ZONE_NAMES[tz] || parts.timeZoneName;
+    const pattern = (r.pattern || c[r.base.toLowerCase()]).replace(/\[[^\]]*\]|z/g, x => x === "z" ? `[${zname}]` : x);
+    return F.formatParts(parts, pattern);
+  }
+
   const newId = () => "pv-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
   // "{{ WO number }}" / " WO  number " -> "WO number". "" when it can't be a name.
@@ -32,12 +103,17 @@ globalThis.PageVars = globalThis.PageVars || (() => {
   function names(text) {
     const out = [], seen = new Set();
     for (const m of String(text ?? "").matchAll(RE)) {
+      if (isReserved(m[1])) continue;
       const k = key(m[1]);
       if (k && !seen.has(k)) { seen.add(k); out.push(cleanName(m[1])); }
     }
     return out;
   }
+  // page variables only (these need the tabs read)
   const hasVars = text => names(text).length > 0;
+  // page or built-in variables (these are drawn as values)
+  const hasTokens = text => { for (const m of String(text ?? "").matchAll(RE)) if (isReserved(m[1]) || key(m[1])) return true; return false; };
+  const usesClock = text => { for (const m of String(text ?? "").matchAll(RE)) if (isReserved(m[1])) return true; return false; };
 
   // A value as shown and copied: one line of plain text, not too long.
   function cleanValue(v) {
@@ -53,7 +129,7 @@ globalThis.PageVars = globalThis.PageVars || (() => {
     for (const v of list) {
       if (!isObj(v)) continue;
       const name = cleanName(v.name), k = name.toLowerCase();
-      if (!name || seen.has(k)) continue;
+      if (!name || seen.has(k) || isReserved(name)) continue;
       seen.add(k);
       let id = typeof v.id === "string" && v.id ? v.id : newId();
       if (ids.has(id)) id = newId();
@@ -67,7 +143,7 @@ globalThis.PageVars = globalThis.PageVars || (() => {
         live: !!v.live, blocked: !!v.blocked, createdAt: String(v.createdAt || "")
       });
     }
-    return { vars };
+    return { vars, clock: normClock(isObj(raw) ? raw.clock : null) };
   }
 
   const byName = (store, name) => store.vars.find(v => same(v.name, name)) || null;
@@ -92,6 +168,7 @@ globalThis.PageVars = globalThis.PageVars || (() => {
   function put(store, pick, now = new Date()) {
     const name = cleanName(pick.name), p = pageOf(pick.url);
     if (!name) return { ok: false, error: "Use letters, numbers, spaces, _ . - or # for the name (up to 40)." };
+    if (isReserved(name)) return { ok: false, error: `{{${name.toUpperCase()}}} is built in (the date and time). Pick another name.` };
     if (!p) return { ok: false, error: "Only web pages can have variables." };
     if (!Array.isArray(pick.chain) || !pick.chain.length) return { ok: false, error: "Couldn't find a way back to that element." };
     const old = byName(store, name);
@@ -109,6 +186,7 @@ globalThis.PageVars = globalThis.PageVars || (() => {
     const v = byId(store, id), clean = cleanName(name);
     if (!v) return { ok: false, error: "That variable is gone." };
     if (!clean) return { ok: false, error: "Use letters, numbers, spaces, _ . - or # for the name (up to 40)." };
+    if (isReserved(clean)) return { ok: false, error: `{{${clean.toUpperCase()}}} is built in (the date and time). Pick another clean.` };
     const other = byName(store, clean);
     if (other && other.id !== id) return { ok: false, error: `There is already a {{${other.name}}}.` };
     const old = v.name;
@@ -151,10 +229,18 @@ globalThis.PageVars = globalThis.PageVars || (() => {
   const state = v => !v ? "missing" : v.live && v.value ? "live" : v.value ? "old" : "none";
 
   // A text cut into plain parts and variable parts, for drawing: [{ text }, { name, raw, var, state }].
-  function segments(text, store) {
+  function segments(text, store, now = new Date()) {
     const s = String(text ?? ""), out = [];
     let at = 0;
     for (const m of s.matchAll(RE)) {
+      const r = parseReserved(m[1]);
+      if (r) {
+        if (m.index > at) out.push({ text: s.slice(at, m.index) });
+        out.push(r.error ? { name: m[1].trim(), raw: m[0], var: null, state: "bad", error: r.error }
+          : { name: m[1].trim(), raw: m[0], var: null, state: "clock", value: clockValue(r, store.clock, now), clock: r });
+        at = m.index + m[0].length;
+        continue;
+      }
       const name = cleanName(m[1]);
       if (!name) continue;
       if (m.index > at) out.push({ text: s.slice(at, m.index) });
@@ -168,10 +254,12 @@ globalThis.PageVars = globalThis.PageVars || (() => {
 
   // The text with every {{name}} that has a value filled in. One with no value stays as {{name}}.
   // Returns { text, old: [names filled with a last-seen value], missing: [names left as they are] }.
-  function fill(text, store) {
+  function fill(text, store, now = new Date()) {
     const old = [], missing = [];
-    const note = (arr, n) => { if (!arr.some(x => same(x, n))) arr.push(n); };
+    const note = (arr, n) => { if (!arr.some(x => same(x, n) || x === n)) arr.push(n); };
     const out = String(text ?? "").replace(RE, (m, n) => {
+      const r = parseReserved(n);
+      if (r) { if (r.error) { note(missing, n.trim()); return m; } return clockValue(r, store.clock, now); }
       const name = cleanName(n);
       if (!name) return m;
       const v = byName(store, name), st = state(v);
@@ -241,6 +329,15 @@ globalThis.PageVars = globalThis.PageVars || (() => {
     return d.toLocaleDateString([], { month: "short", day: "numeric" });
   }
 
+  // A tooltip for a built-in one.
+  function describeClock(seg, clock) {
+    if (seg.state === "bad") return seg.error;
+    const c = normClock(clock), r = seg.clock;
+    const what = { DATE: "the date", TIME: "the time", NOW: "the date and time" }[r.base];
+    const when = r.days ? ` ${Math.abs(r.days)} day${Math.abs(r.days) === 1 ? "" : "s"} ${r.days > 0 ? "from now" : "ago"}` : " now";
+    return `{{${seg.name}}} = ${seg.value}\nBuilt in: ${what}${when}, ${zoneLabel(r.zone || c.zone)}. Copy fills in the time you copy.`;
+  }
+
   // A tooltip for one variable.
   function describe(v, now = new Date()) {
     if (!v) return "No such variable yet: right-click the element on its page > Save as a {{variable}} for Tasks…";
@@ -275,7 +372,8 @@ globalThis.PageVars = globalThis.PageVars || (() => {
     });
   }
 
-  return { STORAGE_KEY, MSG, RE, cleanName, same, names, shape, specFor, hasVars, cleanValue, normalize, byName, byId, pageOf, sitePattern,
+  return { STORAGE_KEY, MSG, RE, RESERVED, ZONES, CLOCK_DEFAULTS, isReserved, zoneOf, zoneLabel, normClock, parseReserved, clockValue, describeClock,
+    hasTokens, usesClock, cleanName, same, names, shape, specFor, hasVars, cleanValue, normalize, byName, byId, pageOf, sitePattern,
     put, rename, remove, restore, renameInText, renameInTree, state, segments, fill, tabsFor, applyReads, ago, describe,
     load, save, mutate, onChange };
 })();

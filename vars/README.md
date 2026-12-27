@@ -14,6 +14,25 @@ In the task: blue = read from an open tab now, grey = the last value seen (its p
 Hover for where it came from. **{{ }}** at the top of Tasks lists them: copy the `{{name}}`, open the page, rename
 (tasks and templates using it are updated), delete, and Allow when Chrome doesn't let the extension read that site.
 
+## Built in: the date and time
+No page needed; these are always there and can't be used as names for page variables.
+
+| Write | Gives (2026-12-27 14:07 UTC, default settings) |
+|---|---|
+| `{{DATE}}` (or `{{TODAY}}`) | 12/27/2026 |
+| `{{TIME}}` | 09:07 AM |
+| `{{NOW}}` | 2026-12-27 09:07 AM EST |
+| `{{NOW:YYYY-MM-DD hh:mm A}}` | 2026-12-27 09:07 AM |
+| `{{NOW @PH}}` | 2026-12-27 10:07 PM PHT |
+| `{{DATE+1}}` / `{{DATE-1}}` | tomorrow / yesterday |
+
+- Format letters are the Timestamp ones (YYYY, MM, DD, MMM, dddd, hh, HH, mm, ss, A, [text]) plus `z` = the zone's short
+  name (EST in winter, EDT in summer; PHT for the Philippines).
+- Zones after `@`: ET, CT, MT, PT, PH, UTC, local, or a full name like Europe/London. Daylight saving comes from Chrome's
+  own time-zone data, so EST / EDT is always right.
+- The default zone (US Eastern) and the three default formats are under Tasks > {{ }} > Formats and time zone.
+- The task shows the time now (it moves on each minute); ⧉ copies the time you copy.
+
 ## How it finds the value again
 - Saved: the page's site and path, one CSS path per document / shadow root (stable ids and attributes first, then
   `tag:nth-of-type` steps), and the caption next to the element (the text before it, its label, or its table column).
@@ -25,6 +44,8 @@ Hover for where it came from. **{{ }}** at the top of Tasks lists them: copy the
   front, and just before copying.
 - Permissions: the work sites are already allowed. Elsewhere Chrome asks once when you save there; without it the
   variable keeps its last value.
+
+Real-browser check: `CHROME=/path/to/chrome node tasks/test/ui/vars.check.js [screenshot folder]` (Playwright).
 
 Files: `vars-core.js` (rules, unit-tested in `test/`), `vars-page.js` (in the page: picker, name box, reading),
 `vars-background.js` (menu, reading tabs). Tasks side: `titleInto`, `copyItem` and the {{ }} dialog in `tasks/tasks.js`.
