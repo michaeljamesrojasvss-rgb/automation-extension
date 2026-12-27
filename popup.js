@@ -125,6 +125,26 @@ $("olClear").onclick = async () => {
 };
 olLoad();
 
+// ---------------- New-mail alerts (inbox/inbox-background.js) ----------------
+const iwSend = msg => chrome.runtime.sendMessage(Object.assign({ type: "inboxWatch" }, msg)).catch(e => ({ error: e.message || String(e) }));
+async function iwRender() {
+  const r = await iwSend({ act: "status" }), w = r && r.watch;
+  $("iwStop").hidden = !w;
+  $("iwStart").textContent = w ? "Watch this tab's inbox instead" : "Watch the inbox in this tab";
+  $("iwStatus").textContent = !w ? "off" : w.tabId == null ? "paused (open " + (w.folder || "the inbox") + " again)"
+    : w.away ? "paused: the tab shows another folder" : "on: " + (w.folder || "inbox") + (w.waiting ? " \u00b7 " + w.waiting + " not categorized" : "");
+}
+$("iwStart").onclick = async () => {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab) return;
+  $("iwStatus").textContent = "starting...";
+  const r = await iwSend({ act: "start", tabId: tab.id });
+  if (r && r.error) $("olMsg").textContent = r.error === "Not an Outlook page" ? "Open your Outlook inbox in this tab first." : r.error;
+  iwRender();
+};
+$("iwStop").onclick = async () => { await iwSend({ act: "stop" }); iwRender(); };
+iwRender();
+
 // ---------------- Tasks ----------------
 // The side panel must open straight from the click (no await before it), so the window id is read up front.
 let popupWindowId = null;

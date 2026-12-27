@@ -1,5 +1,5 @@
 // The extension's alerts, background side (loaded by background.js with importScripts, after alert-config.js).
-// ExtAlert works like chrome.notifications (create, clear, getAll, onButtonClicked, onClicked), so features
+// ExtAlert works like chrome.notifications (create, update, clear, getAll, onButtonClicked, onClicked), so features
 // call it instead. With the position set to "Windows notification" it is chrome.notifications; otherwise every
 // alert is a card in one small window (alert/alert.html) at the chosen corner of the monitor you last used
 // Chrome on. The cards live in chrome.storage.session, so the window and the worker agree after a restart.
@@ -86,6 +86,28 @@ const ExtAlert = (() => {
     });
   }
 
+  // Change an alert that is still on screen, quietly: no sound, not brought to the front, same place in the list.
+  // Resolves true if it was on screen (and is now changed), false if it was gone (closed, clicked or never shown).
+  function update(id, opts) {
+    return serial(async () => {
+      const s = await AlertConfig.load();
+      if (!AlertConfig.usesWindow(s)) {
+        return new Promise(r => chrome.notifications.update(id, opts, ok => { void chrome.runtime.lastError; r(!!ok); }));
+      }
+      const list = await getList(), i = list.findIndex(a => a.id === id);
+      if (i < 0) return false;
+      const old = list[i];
+      list[i] = Object.assign({}, old, {
+        title: String(opts.title != null ? opts.title : old.title), message: String(opts.message != null ? opts.message : old.message),
+        contextMessage: String(opts.contextMessage != null ? opts.contextMessage : old.contextMessage),
+        buttons: opts.buttons ? opts.buttons.map(b => ({ title: String(b.title || "") })) : old.buttons
+      });                                                       // same "at": the window doesn't flash or beep for it
+      await setList(list);
+      await showWindow(list, false);
+      return true;
+    }).then(v => v === true);
+  }
+
   async function removeCard(id) {
     const list = await getList();
     const left = list.filter(a => a.id !== id);
@@ -135,7 +157,7 @@ const ExtAlert = (() => {
   }));
 
   return {
-    create, clear, getAll, placeBox,
+    create, update, clear, getAll, placeBox,
     onButtonClicked: { addListener: fn => buttonListeners.push(fn) },
     onClicked: { addListener: fn => clickListeners.push(fn) }
   };

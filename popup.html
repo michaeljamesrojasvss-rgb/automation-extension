@@ -49,6 +49,11 @@
   <div id="msg"></div>
 </div>
 <div id="pane-ol" hidden>
+  <div id="iwBox" style="border:1px solid #cfd6dd;border-radius:6px;padding:6px 8px;margin-bottom:8px">
+    <b>&#128276; New-mail alerts</b> <span class="small" id="iwStatus"></span>
+    <div><button id="iwStart">Watch the inbox in this tab</button> <button id="iwStop" hidden>Stop</button></div>
+    <div class="small" style="margin-top:4px">One alert counts the new emails that have no category yet and goes away when they are all categorized. Keep that Outlook tab open (it can be in the background). Also on the right-click menu in Outlook.</div>
+  </div>
   <label><input id="olOn" type="checkbox" checked> Show category buttons on emails in Outlook</label>
   <label>Category the button adds:<br><select id="olActive"></select></label>
   <p style="margin:8px 0 2px">Add a category name (exactly as in Outlook):</p>
