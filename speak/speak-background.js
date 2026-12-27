@@ -24,9 +24,9 @@
   const isSpeaking = () => new Promise(r => chrome.tts.isSpeaking(v => r(!!v)));
 
   function tell(message) {
-    chrome.notifications.create("speak-error", {
+    ExtAlert.create("speak-error", {
       type: "basic", iconUrl: chrome.runtime.getURL(ICON), title: "Read aloud", message, priority: 0
-    }, () => void chrome.runtime.lastError);
+    }).catch(() => {});
   }
 
   function speak(text, rate) {

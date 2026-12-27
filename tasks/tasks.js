@@ -848,6 +848,9 @@
     $("setAlertSnoozes").value = settings.alertSnoozes;
     alertModeChanged();
     $("setRemind").value = settings.remind;
+    const pos = $("setAlertPos");
+    if (!pos.options.length) for (const [v, label] of Object.entries(AlertConfig.POSITIONS)) pos.append(new Option(label, v));
+    AlertConfig.load().then(a => { pos.value = a.position; });
     $("setEdgeOn").checked = edge.on;
     $("setEdgeSide").value = edge.side;
     $("setEdgeAll").checked = edge.allSites;
@@ -892,6 +895,7 @@
     if ($("setEdgeAll").checked && !allSites) alert("Chrome didn't allow all websites, so the Tasks tab stays on the work sites only.");
     $("setDialog").close();
     await TasksEdge.save({ on: $("setEdgeOn").checked, side: $("setEdgeSide").value, allSites });
+    await AlertConfig.save(Object.assign(await AlertConfig.load(), { position: $("setAlertPos").value }));
     await TaskTimers.saveSettings({ quick, snoozes, alertMode, alertSnoozes, remind, foldDone: $("setFold").checked, parentDone: $("setParentDone").checked, copyMarks: $("setCopyMarks").checked, priorities: editLevels.map(l => ({ id: l.id, name: l.name.trim(), color: l.color })) });
   }
 

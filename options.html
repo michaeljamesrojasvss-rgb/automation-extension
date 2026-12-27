@@ -39,7 +39,7 @@
   #ssites{height:70px} #stest{height:90px}
 </style></head>
 <body>
-  <div class="top"><button id="topStatus" class="on">Status lists</button><button id="topPrompt">Email AI prompt</button><button id="topStamp">Timestamp</button></div>
+  <div class="top"><button id="topStatus" class="on">Status lists</button><button id="topPrompt">Email AI prompt</button><button id="topStamp">Timestamp</button><button id="topAlerts">Notifications</button></div>
   <div id="viewStatus">
   <h2>Status lists</h2>
   <div class="tabs" id="tabs"></div>
@@ -150,6 +150,16 @@
     <textarea id="stest" spellcheck="false"></textarea>
     <datalist id="stzlist"></datalist><datalist id="sdatelist"></datalist><datalist id="stimelist"></datalist>
   </div>
+  <div id="viewAlerts" hidden>
+    <h2>Notifications</h2>
+    <p class="help">Where the extension's alerts pop up: task timers (with their two buttons), and messages from Circle to Copilot and Read aloud.
+      They show in a small window of the extension's own, on the monitor you last used Chrome on. Choose "Windows notification" to get Chrome's
+      usual notifications instead; Windows decides where those go, so the place can't be changed for them.</p>
+    <div class="row"><label>Show alerts at <select id="apos"></select></label></div>
+    <div class="row"><label><input type="checkbox" id="afront"> Bring the alert window in front and give it the keyboard focus</label></div>
+    <p class="help">Off: the alert opens without taking the focus from what you are typing, and its taskbar button flashes. Turn this on if alerts end up behind other windows.</p>
+    <div class="row"><button class="act" id="atest" type="button">Show a test alert</button><span id="aflash" style="color:#2a7a2a"></span></div>
+  </div>
   <script src="settings.js"></script>
   <script src="prompt.js"></script>
   <script src="stamp/stamp-config.js"></script>
@@ -160,4 +170,6 @@
   <script src="options.js"></script>
   <script src="options-prompt.js"></script>
   <script src="options-stamp.js"></script>
+  <script src="alert/alert-config.js"></script>
+  <script src="options-alerts.js"></script>
 </body></html>

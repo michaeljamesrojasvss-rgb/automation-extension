@@ -26,9 +26,9 @@
   chrome.runtime.onStartup.addListener(makeMenus);
 
   function tell(message) {
-    chrome.notifications.create("circle-" + Date.now(), {
+    ExtAlert.create("circle-" + Date.now(), {
       type: "basic", iconUrl: chrome.runtime.getURL(ICON), title: "Circle to Copilot", message, priority: 0
-    }, () => void chrome.runtime.lastError);
+    }).catch(() => {});
   }
 
   const displays = () => new Promise(r => {

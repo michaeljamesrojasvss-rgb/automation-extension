@@ -54,8 +54,8 @@ importScripts("tasks/tasks-store.js", "tasks/timers.js");
     if (due.length) await TaskStore.mutate(d => due.forEach(it => TaskTimers.markNotified(d, it.node.id)));
     // close notifications whose timer is gone
     const live = new Set(TaskTimers.list(doc).filter(it => it.state === "overdue").map(it => NOTE + it.node.id));
-    const shown = await chrome.notifications.getAll();
-    Object.keys(shown).forEach(id => { if (id.startsWith(NOTE) && !live.has(id)) chrome.notifications.clear(id); });
+    const shown = await ExtAlert.getAll();
+    Object.keys(shown).forEach(id => { if (id.startsWith(NOTE) && !live.has(id)) ExtAlert.clear(id); });
     await badge(doc);
   }
 
@@ -73,8 +73,7 @@ importScripts("tasks/tasks-store.js", "tasks/timers.js");
     };
     // what this alert's buttons do, in case the settings change while it is on screen
     await chrome.storage.session.set({ [BUTTONS + it.node.id]: buttons.map(b => b.action) });
-    await chrome.notifications.clear(NOTE + it.node.id);
-    await chrome.notifications.create(NOTE + it.node.id, opts);
+    await ExtAlert.create(NOTE + it.node.id, opts);        // at the corner chosen in Settings (alert/alert-background.js)
   }
 
   // The overdue count on the extension icon (left alone while the WO checker shows its progress, like "3/10").
@@ -94,21 +93,23 @@ importScripts("tasks/tasks-store.js", "tasks/timers.js");
     if (a.name === TICK || a.name.startsWith(ALARM)) serial(() => check());
   });
 
-  // The window with the snooze lengths, in the bottom right corner of the browser (near the notification).
+  // The window with the snooze lengths, where the alerts show (Windows notifications: the bottom right corner of the browser).
   async function pickSnooze(id) {
     const url = chrome.runtime.getURL("tasks/snooze.html#" + encodeURIComponent(id));
     const size = { width: 360, height: 220 };
-    const win = await chrome.windows.getLastFocused().catch(() => null);
-    const at = win && win.width ? { left: win.left + win.width - size.width - 20, top: win.top + win.height - size.height - 20 } : {};
+    const alerts = await AlertConfig.load();
+    const win = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null);
+    const at = AlertConfig.usesWindow(alerts) ? await ExtAlert.placeBox(size, alerts)
+      : win && win.width ? { left: win.left + win.width - size.width - 20, top: win.top + win.height - size.height - 20 } : {};
     const make = pos => chrome.windows.create({ url, type: "popup", focused: true, ...size, ...pos });
     await make(at).catch(() => make({}));        // Chrome refuses a place that is off the screen
   }
 
   // ---------------- notification buttons ----------------
-  chrome.notifications.onButtonClicked.addListener((nid, index) => {
+  ExtAlert.onButtonClicked.addListener((nid, index) => {
     if (!nid.startsWith(NOTE)) return;
     const id = nid.slice(NOTE.length);
-    chrome.notifications.clear(nid);
+    ExtAlert.clear(nid);
     serial(async () => {
       const s = await TaskTimers.loadSettings();
       const shown = (await chrome.storage.session.get(BUTTONS + id))[BUTTONS + id];
@@ -121,11 +122,11 @@ importScripts("tasks/tasks-store.js", "tasks/timers.js");
   });
 
   // Click: show the task - its page (if it belongs to one) and the Tasks panel on it.
-  chrome.notifications.onClicked.addListener(nid => {
+  ExtAlert.onClicked.addListener(nid => {
     if (!nid.startsWith(NOTE)) return;
     const id = nid.slice(NOTE.length);
-    chrome.notifications.clear(nid);
-    chrome.windows.getLastFocused(win => {
+    ExtAlert.clear(nid);
+    chrome.windows.getLastFocused({ windowTypes: ["normal"] }, win => {
       const opened = win && chrome.sidePanel ? chrome.sidePanel.open({ windowId: win.id }) : Promise.reject();
       serial(async () => {
         const doc = await TaskStore.load();

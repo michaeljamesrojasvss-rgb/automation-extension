@@ -262,6 +262,8 @@
     <p class="hint">Chrome allows two buttons on an alert. With two snooze buttons, click the alert itself to open the task and mark it done.</p>
     <label class="frow">Remind again every <input id="setRemind" type="text" placeholder="5"> min</label>
     <p class="hint">While a timer is overdue its alert comes back this often (0 = only once).</p>
+    <label class="frow">Alerts show at <select id="setAlertPos"></select></label>
+    <p class="hint">On the monitor you last used Chrome on. Windows notifications always go where Windows puts them. More in the extension's Settings &gt; Notifications.</p>
     <footer><span class="grow"></span><button id="setCancel">Cancel</button><button id="setSave" class="primary">Save</button></footer>
   </dialog>
   <dialog id="tplDialog">
@@ -281,5 +283,6 @@
   <script src="templates-store.js"></script>
   <script src="timers.js"></script>
   <script src="edge-config.js"></script>
+  <script src="../alert/alert-config.js"></script>
   <script src="tasks.js"></script>
 </body></html>

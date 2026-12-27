@@ -3,7 +3,8 @@ const OptionsViews = (() => {
   const VIEWS = {
     status: { button: "topStatus", panel: "viewStatus", hash: "" },
     prompt: { button: "topPrompt", panel: "viewPrompt", hash: "#prompt" },
-    stamp:  { button: "topStamp",  panel: "viewStamp",  hash: "#stamp" }
+    stamp:  { button: "topStamp",  panel: "viewStamp",  hash: "#stamp" },
+    alerts: { button: "topAlerts", panel: "viewAlerts", hash: "#alerts" }
   };
   const DEFAULT_VIEW = "status";
   const el = id => document.getElementById(id);
