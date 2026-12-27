@@ -62,7 +62,8 @@
     const out = await PageVars.mutate(store => PageVars.put(store, pick));
     if (!out.ok) { pageToast(tab.id, frameId, "Not saved: " + out.error); return; }
     const v = out.var;
-    pageToast(tab.id, frameId, `Saved {{${v.name}}}` + (v.value ? ` = ${v.value.length > 60 ? v.value.slice(0, 59) + "…" : v.value}` : " (no value yet)") +
+    const shown = v.part ? PageVars.applyPart(v.value, v.part).text : v.value;
+    pageToast(tab.id, frameId, `Saved {{${v.name}}}` + (shown ? ` = ${shown.length > 60 ? shown.slice(0, 59) + "…" : shown}` : " (no value yet)") +
       (allowed ? ". Write it in a task to show it there." : ". Chrome didn't allow reading this site, so it updates only while this page stays open here: Tasks > {{ }} can allow it."));
   }
 

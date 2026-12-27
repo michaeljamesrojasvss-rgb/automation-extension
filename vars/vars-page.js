@@ -195,7 +195,16 @@
     .btns .grow{flex:1}
     button{font:12px system-ui,sans-serif;padding:4px 10px;cursor:pointer;border:1px solid #bbb;background:#f3f3f3;border-radius:3px;color:#222}
     button.primary{background:#0f548c;color:#fff;border-color:#0f548c}
-    .toast{bottom:24px;padding:8px 12px;background:#333;color:#fff;border-color:#333}`;
+    .toast{bottom:24px;padding:8px 12px;background:#333;color:#fff;border-color:#333}
+    .pe{margin-top:8px;padding:6px 8px;border:1px solid #e3e3e3;border-radius:4px;background:#fafbfc}
+    .pe-row{display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin:3px 0}
+    .pe-row input,.pe-row select{flex:1;min-width:90px;width:auto;margin:0;font:12.5px system-ui,sans-serif;padding:3px 6px;border:1px solid #bbb;border-radius:3px}
+    .pe-row input.pe-n{flex:0 0 52px;min-width:0}
+    .pe-k{color:#555;font-size:12px}
+    .pe-words{color:#666;font-size:11px;word-break:break-word;margin:2px 0}
+    .pe-res{margin-top:4px;font-weight:600;color:#1f6b33;word-break:break-word}
+    .pe-res.bad{color:#b71c1c;font-weight:400}
+    [hidden]{display:none!important}`;
   let host = null, ui = null;
   function mount() {
     if (host && host.isConnected) return ui;
@@ -247,6 +256,7 @@
       box.append(mk("h3", "", "Save as a {{variable}} for Tasks"));
       box.append(mk("label", "", "Value right now"));
       box.append(mk("div", "val" + (value ? "" : " empty"), value || "(empty right now - it will fill in when the page shows it)"));
+      const pe = PageVars.partEditor(document, value, "", () => {});
       const lab = mk("label", "", "Name");
       const input = mk("input"); input.value = suggestion; input.placeholder = "e.g. WO number"; input.maxLength = 40;
       lab.append(input);
@@ -255,7 +265,7 @@
       const btns = mk("div", "btns");
       const again = mk("button", "", "Pick another"), cancel = mk("button", "", "Cancel"), ok = mk("button", "primary", "Save");
       btns.append(again, mk("span", "grow"), cancel, ok);
-      box.append(lab, warn, err, hint, btns);
+      box.append(pe.el, lab, warn, err, hint, btns);
       root.append(hl, box);
       const update = () => {
         const n = PageVars.cleanName(input.value);
@@ -272,7 +282,7 @@
         const n = PageVars.cleanName(input.value);
         if (!n) { err.textContent = "Use letters, numbers, spaces, _ . - or # (up to 40)."; input.focus(); return; }
         if (PageVars.isReserved(n)) { err.textContent = `{{${n.toUpperCase()}}} is built in (the date and time). Pick another name.`; input.focus(); return; }
-        end({ name: n });
+        end({ name: n, part: pe.spec() });
       };
       cancel.onclick = () => end(null);
       again.onclick = () => end({ again: true });
@@ -317,7 +327,7 @@
       const ans = await askName(el, value, suggestion, existing);
       if (!ans) return null;
       if (ans.again) { el = null; continue; }
-      return { name: ans.name, url: location.href, title: document.title, chain: way.chain, strong: way.strong,
+      return { name: ans.name, part: ans.part || "", url: location.href, title: document.title, chain: way.chain, strong: way.strong,
         label: cap.label, labelHow: cap.how, tag: el.tagName.toLowerCase(), value };
     }
   }

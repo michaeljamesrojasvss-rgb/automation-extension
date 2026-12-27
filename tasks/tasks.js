@@ -51,9 +51,9 @@
     if (!PageVars.hasTokens(text)) { t.textContent = text; return t; }
     for (const seg of PageVars.segments(text, pvars)) {
       if (seg.text !== undefined) { t.append(seg.text); continue; }
-      const shown = seg.state === "live" || seg.state === "old" ? seg.var.value : seg.state === "clock" ? seg.value : seg.raw;
+      const shown = seg.state === "live" || seg.state === "old" || seg.state === "clock" ? seg.value : seg.raw;
       const c = el("span", "pv " + seg.state, shown);
-      c.title = seg.state === "clock" || seg.state === "bad" ? PageVars.describeClock(seg, pvars.clock) : PageVars.describe(seg.var);
+      c.title = seg.clock || (seg.state === "bad" && !seg.var) ? PageVars.describeClock(seg, pvars.clock) : PageVars.describeSeg(seg);
       t.append(c);
     }
     return t;
@@ -1423,7 +1423,11 @@
     if (usesClock()) redraw();
     if ($("varDialog").open) drawClock();
   }, 2000);
-  PageVars.onChange(s => { pvars = s; redraw(); if ($("varDialog").open) drawVarDialog(); });
+  PageVars.onChange(s => {
+    pvars = s; redraw();
+    // don't rebuild the dialog under someone typing in a part editor
+    if ($("varDialog").open && !(document.activeElement && document.activeElement.closest && document.activeElement.closest(".pe"))) drawVarDialog();
+  });
 
   // The built-in ones, with today's values, and their default formats and time zone.
   const CLOCK_EXAMPLES = ["DATE", "TIME", "NOW", "NOW:YYYY-MM-DD hh:mm A", "DATE:YYYY-MM-DD", "DATE:dddd, MMMM D", "DATE+1", "NOW @PH"];
@@ -1460,6 +1464,7 @@
   ["date", "time", "now"].forEach(k => { $("clockFmt_" + k).onchange = saveClock; });
   $("clockReset").onclick = async () => { await PageVars.mutate(s => { s.clock = PageVars.normClock(); }); drawClockSettings(); toast("Back to the usual formats, US Eastern time."); };
 
+  let openPart = "", partTimer = 0;               // the variable whose part editor is open in {{ }}
   function drawVarDialog() {
     drawClock();
     const ul = $("varList");
@@ -1479,16 +1484,27 @@
         await navigator.clipboard.writeText(`{{${v.name}}}`).catch(() => copyOldWay(`{{${v.name}}}`));
         toast(`Copied {{${v.name}}}: paste it into a task`);
       };
-      const val = el("div", "vval " + st, st === "none" ? "No value yet" : v.value);
+      const shownPart = v.part && v.value ? PageVars.applyPart(v.value, v.part) : null;
+      const val = el("div", "vval " + st, st === "none" ? "No value yet" : shownPart ? (shownPart.text || "(the part isn't in the value now)") : v.value);
+      if (shownPart) val.title = `Part: ${v.part}\nWhole value: ${v.value}`;
       const where = v.seenTitle || v.title || v.host;
       const info = el("div", "vinfo", st === "live" ? `Live from ${where}` :
         st === "old" ? `Last seen ${PageVars.ago(v.seenAt, now)} on ${where}` + (v.blocked ? ` · Chrome doesn't let me read ${v.host}` : " · page not open") :
         `From ${v.title || v.host}` + (v.blocked ? ` · Chrome doesn't let me read ${v.host}` : ""));
       info.title = v.url;
       main.append(nm, val, info);
+      if (v.part) main.append(el("div", "vinfo", "Takes only: " + v.part));
+      if (openPart === v.id) {
+        const ed = PageVars.partEditor(document, v.value, v.part, spec => {
+          clearTimeout(partTimer);
+          partTimer = setTimeout(() => PageVars.mutate(s => { const x = PageVars.byId(s, v.id); if (!x || x.part === spec) return false; x.part = spec; }), 500);
+        });
+        main.append(ed.el);
+      }
       const btns = el("div", "vbtns");
       const b = (label, tip, fn, cls = "small") => { const x = el("button", cls, label); x.title = tip; x.onclick = fn; btns.append(x); };
       if (v.blocked) b("Allow", `Let the extension read ${v.host} so this stays up to date`, () => allowSite(v), "small allow");
+      b(openPart === v.id ? "Done" : "Part…", "Keep only part of the value: text between two words, word number N, characters, or a pattern", () => { openPart = openPart === v.id ? "" : v.id; drawVarDialog(); });
       b("Open page", "Open the page it was saved from: " + v.url, () => openUrl(v.url));
       b("Rename", "Rename it; tasks and templates that use it are updated too", () => renameVar(v));
       b("Delete", "Delete it; tasks that use it show {{" + v.name + "}} again", () => deleteVar(v));

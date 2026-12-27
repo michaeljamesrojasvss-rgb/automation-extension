@@ -17,6 +17,11 @@
 //   a time zone after @:     {{NOW @ET}}  {{TIME:hh:mm A z @Manila}}  (ET, CT, MT, PT, PH, UTC, local, or a name like Europe/London)
 //   days from today:         {{DATE+1}} tomorrow, {{DATE-1}} yesterday
 //   The default formats and time zone are in Tasks > {{ }} (stored as clock: { zone, date, time, now }).
+// Part of a value: a variable can keep only part of what the page shows (its "part", set when saving or in {{ }}),
+// or a task can ask for a part inline: {{Service:words 4-5}} on "Service Date: 12/22/2026 9:15 AM EST" gives "9:15 AM".
+//   between "A" and "B" · after "A" · before "B" · words 4-5 (negative = from the end: words -3 to -2) · chars 1-5 ·
+//   trim 2,1 (drop 2 characters at the start, 1 at the end) · /pattern/ (its first (group), or the whole match)
+//   Steps chain with |, e.g.  between "Date:" and "EST" | words 2-3.  An inline part replaces the saved one.
 // Everything above "storage" is pure and unit-tested in vars/test/.
 globalThis.PageVars = globalThis.PageVars || (() => {
   const STORAGE_KEY = "pageVars";
@@ -89,6 +94,159 @@ globalThis.PageVars = globalThis.PageVars || (() => {
     return F.formatParts(parts, pattern);
   }
 
+  // ---------------- part of a value ----------------
+  // Splits "a | b" into steps, keeping | inside "quotes".
+  function splitSteps(spec) {
+    const out = [];
+    let cur = "", q = false;
+    for (const ch of String(spec ?? "")) {
+      if (ch === '"') q = !q;
+      if (ch === "|" && !q) { out.push(cur.trim()); cur = ""; continue; }
+      cur += ch;
+    }
+    out.push(cur.trim());
+    return out.filter(Boolean);
+  }
+  const unq = t => { t = String(t).trim(); return t.length >= 2 && t[0] === '"' && t[t.length - 1] === '"' ? t.slice(1, -1) : t; };
+  const Q = t => `"${String(t).replace(/"/g, "")}"`;
+  function parseStep(st) {
+    let m;
+    if ((m = /^between\s+("[^"]*"|.*?)\s+and\s+("[^"]*"|.*)$/i.exec(st))) return { kind: "between", a: unq(m[1]), b: unq(m[2]) };
+    if ((m = /^after\s+("[^"]*"|.+)$/i.exec(st))) return { kind: "between", a: unq(m[1]), b: "" };
+    if ((m = /^before\s+("[^"]*"|.+)$/i.exec(st))) return { kind: "between", a: "", b: unq(m[1]) };
+    if ((m = /^(words?|chars?|characters?|letters?)\s+(-?\d+)(?:\s*(?:to|-|\.\.)\s*(-?\d+))?$/i.exec(st)))
+      return { kind: /^w/i.test(m[1]) ? "words" : "chars", from: Number(m[2]), to: m[3] !== undefined ? Number(m[3]) : Number(m[2]) };
+    if ((m = /^trim\s+(\d+)(?:\s*[, ]\s*(\d+))?$/i.exec(st))) return { kind: "trim", start: Number(m[1]), end: Number(m[2] || 0) };
+    if ((m = /^\/(.+)\/([a-z]*)$/.exec(st))) {
+      try { return { kind: "regex", source: m[1], re: new RegExp(m[1], m[2].replace(/[gy]/g, "")) }; }
+      catch (e) { return { error: `The pattern ${st} isn't valid (${e.message}).` }; }
+    }
+    return { error: `Couldn't read "${st}". Try: between "A" and "B", words 4-5, chars 1-5, trim 2,1 or /pattern/.` };
+  }
+  function parsePart(spec) {
+    const steps = splitSteps(spec).map(parseStep);
+    const bad = steps.find(x => x.error);
+    return bad ? { error: bad.error, steps: [] } : { steps };
+  }
+  // 1-based positions, negative counted from the end; inclusive.
+  function pickRange(list, from, to) {
+    const n = list.length, at = i => i > 0 ? i - 1 : i < 0 ? n + i : 0;
+    let a = at(from), b = at(to);
+    if (a > b) [a, b] = [b, a];
+    a = Math.max(0, a); b = Math.min(n - 1, b);
+    return a > b ? null : list.slice(a, b + 1);
+  }
+  function runStep(st, text) {
+    if (st.kind === "between") {
+      let s = 0, e = text.length;
+      if (st.a) { const i = text.toLowerCase().indexOf(st.a.toLowerCase()); if (i < 0) return null; s = i + st.a.length; }
+      if (st.b) { const i = text.toLowerCase().indexOf(st.b.toLowerCase(), s); if (i < 0) return null; e = i; }
+      return text.slice(s, e).trim();
+    }
+    if (st.kind === "words") { const r = pickRange(text.split(/\s+/).filter(Boolean), st.from, st.to); return r && r.join(" "); }
+    if (st.kind === "chars") { const r = pickRange([...text], st.from, st.to); return r && r.join(""); }
+    if (st.kind === "trim") { const c = [...text]; return c.slice(st.start, Math.max(st.start, c.length - st.end)).join(""); }
+    if (st.kind === "regex") { const m = st.re.exec(text); return m ? (m[1] !== undefined ? m[1] : m[0]).trim() : null; }
+    return text;
+  }
+  // The part of a value that a spec asks for. { text } | { text: "", nomatch: true } | { error }.
+  function applyPart(value, spec) {
+    let text = String(value ?? "");
+    if (!spec || !String(spec).trim()) return { text };
+    const p = parsePart(spec);
+    if (p.error) return { error: p.error, text: "" };
+    for (const st of p.steps) {
+      const r = runStep(st, text);
+      if (r === null || r === undefined) return { text: "", nomatch: true };
+      text = r;
+    }
+    return text ? { text } : { text: "", nomatch: true };
+  }
+  // The words of a value, numbered, to help pick "words N-M".
+  const numberedWords = value => String(value ?? "").split(/\s+/).filter(Boolean).map((w, i) => `${i + 1} ${w}`).join(" · ");
+  // The fields of the part editor <-> a spec. Fields: { mode: all|between|words|chars|regex|custom, a, b, from, to, re, trimStart, trimEnd, custom }
+  function partFields(spec) {
+    const f = { mode: "all", a: "", b: "", from: "", to: "", re: "", trimStart: 0, trimEnd: 0, custom: "" };
+    const raw = String(spec ?? "").trim();
+    if (!raw) return f;
+    const steps = splitSteps(raw).map(parseStep);
+    const trims = steps.filter(x => x.kind === "trim"), main = steps.filter(x => x.kind !== "trim");
+    const simple = !steps.some(x => x.error) && main.length <= 1 && trims.length <= 1 && (!trims.length || steps[steps.length - 1].kind === "trim");
+    if (!simple) return Object.assign(f, { mode: "custom", custom: raw });
+    const st = main[0];
+    if (st) {
+      f.mode = st.kind;
+      if (st.kind === "between") { f.a = st.a; f.b = st.b; }
+      if (st.kind === "words" || st.kind === "chars") { f.from = String(st.from); f.to = String(st.to); }
+      if (st.kind === "regex") f.re = st.source;
+    } else f.mode = "all";
+    if (trims.length) { f.trimStart = trims[0].start; f.trimEnd = trims[0].end; }
+    return f;
+  }
+  function partSpec(f) {
+    if (f.mode === "custom") return String(f.custom || "").trim();
+    const steps = [];
+    if (f.mode === "between" && (f.a || f.b)) steps.push(f.a && f.b ? `between ${Q(f.a)} and ${Q(f.b)}` : f.a ? `after ${Q(f.a)}` : `before ${Q(f.b)}`);
+    if ((f.mode === "words" || f.mode === "chars") && String(f.from).trim()) {
+      const a = parseInt(f.from, 10), b = String(f.to).trim() ? parseInt(f.to, 10) : a;
+      if (a && b) steps.push(`${f.mode} ${a}${b !== a ? (b < 0 || a < 0 ? " to " : "-") + b : ""}`);
+    }
+    if (f.mode === "regex" && f.re) steps.push(`/${f.re}/`);
+    const ts = Math.max(0, parseInt(f.trimStart, 10) || 0), te = Math.max(0, parseInt(f.trimEnd, 10) || 0);
+    if (ts || te) steps.push(`trim ${ts},${te}`);
+    return steps.join(" | ");
+  }
+
+  // A small editor for a variable's part, with a live preview on the real value (used in the page's name box and in Tasks > {{ }}).
+  // doc: the document to build in; onChange(spec) on every change. Returns { el, spec(), setValue(v) }.
+  function partEditor(doc, value, spec, onChange = () => {}) {
+    const mk = (tag, cls, text) => { const e = doc.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+    const f = partFields(spec);
+    const wrap = mk("div", "pe");
+    const row = (...kids) => { const r = mk("div", "pe-row"); r.append(...kids); wrap.append(r); return r; };
+    const input = (val, ph, cls = "") => { const i = mk("input", cls); i.value = val; i.placeholder = ph; i.spellcheck = false; return i; };
+    const mode = mk("select");
+    [["all", "The whole value"], ["between", "Text between…"], ["words", "Words number…"], ["chars", "Characters number…"], ["regex", "A pattern (regex)"], ["custom", "Written out"]]
+      .forEach(([v, t]) => { const o = mk("option", "", t); o.value = v; mode.append(o); });
+    mode.value = f.mode;
+    row(mk("span", "pe-k", "Take"), mode);
+    const a = input(f.a, "after this (empty = from the start)"), b = input(f.b, "and before this (empty = to the end)");
+    const rBetween = row(a, b);
+    const from = input(f.from, "from", "pe-n"), to = input(f.to, "to", "pe-n");
+    const rRange = row(mk("span", "pe-k", "from"), from, mk("span", "pe-k", "to"), to);
+    const words = mk("div", "pe-words");
+    wrap.append(words);
+    const re = input(f.re, "e.g. \\d+:\\d+ [AP]M  (a (group) takes just that part)");
+    const rRe = row(re);
+    const custom = input(f.custom, 'e.g. between "Date:" and "EST" | words 2-3');
+    const rCustom = row(custom);
+    const ts = input(String(f.trimStart || ""), "0", "pe-n"), te = input(String(f.trimEnd || ""), "0", "pe-n");
+    const rTrim = row(mk("span", "pe-k", "then drop"), ts, mk("span", "pe-k", "characters at the start and"), te, mk("span", "pe-k", "at the end"));
+    const res = mk("div", "pe-res");
+    wrap.append(res);
+    let val = String(value ?? "");
+    const fields = () => ({ mode: mode.value, a: a.value, b: b.value, from: from.value, to: to.value, re: re.value, trimStart: ts.value, trimEnd: te.value, custom: custom.value });
+    const draw = () => {
+      const m = mode.value;
+      rBetween.hidden = m !== "between"; rRange.hidden = m !== "words" && m !== "chars";
+      rRe.hidden = m !== "regex"; rCustom.hidden = m !== "custom"; rTrim.hidden = m === "custom";
+      words.hidden = m !== "words" && m !== "chars";
+      words.textContent = m === "words" ? "Words: " + (numberedWords(val) || "(no value yet)") + "  ·  negative numbers count from the end"
+        : m === "chars" ? `Characters: ${[...val].length} in all (1 = the first; -1 = the last)` : "";
+      const sp = partSpec(fields());
+      const r = applyPart(val, sp);
+      res.className = "pe-res" + (r.error || r.nomatch ? " bad" : "");
+      res.textContent = !val ? "Result: (no value yet to try it on)" : r.error ? r.error : r.nomatch ? "Result: nothing matches in the value now" : "Result: " + r.text;
+      return sp;
+    };
+    const changed = () => onChange(draw());
+    [mode, a, b, from, to, re, custom, ts, te].forEach(e => { e.addEventListener("input", changed); e.addEventListener("change", changed); });
+    // keys typed here must not reach the page or the Tasks shortcuts
+    ["keydown", "keyup", "keypress"].forEach(t => wrap.addEventListener(t, e => e.stopPropagation()));
+    draw();
+    return { el: wrap, spec: () => partSpec(fields()), setValue: v => { val = String(v ?? ""); draw(); } };
+  }
+
   const newId = () => "pv-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
   // "{{ WO number }}" / " WO  number " -> "WO number". "" when it can't be a name.
@@ -99,20 +257,27 @@ globalThis.PageVars = globalThis.PageVars || (() => {
   const key = name => cleanName(name).toLowerCase();
   const same = (a, b) => !!key(a) && key(a) === key(b);
 
+  // "Service: words 4-5" -> { name: "Service", spec: "words 4-5" }; spec is null without a colon.
+  function splitToken(inner) {
+    const s = String(inner ?? ""), i = s.indexOf(":");
+    return i < 0 ? { name: s, spec: null } : { name: s.slice(0, i), spec: s.slice(i + 1).trim() };
+  }
+  const tokenKey = inner => key(splitToken(inner).name);
+
   // The names used in a text, in order, once each (as first written).
   function names(text) {
     const out = [], seen = new Set();
     for (const m of String(text ?? "").matchAll(RE)) {
       if (isReserved(m[1])) continue;
-      const k = key(m[1]);
-      if (k && !seen.has(k)) { seen.add(k); out.push(cleanName(m[1])); }
+      const k = tokenKey(m[1]);
+      if (k && !seen.has(k)) { seen.add(k); out.push(cleanName(splitToken(m[1]).name)); }
     }
     return out;
   }
   // page variables only (these need the tabs read)
   const hasVars = text => names(text).length > 0;
   // page or built-in variables (these are drawn as values)
-  const hasTokens = text => { for (const m of String(text ?? "").matchAll(RE)) if (isReserved(m[1]) || key(m[1])) return true; return false; };
+  const hasTokens = text => { for (const m of String(text ?? "").matchAll(RE)) if (isReserved(m[1]) || tokenKey(m[1])) return true; return false; };
   const usesClock = text => { for (const m of String(text ?? "").matchAll(RE)) if (isReserved(m[1])) return true; return false; };
 
   // A value as shown and copied: one line of plain text, not too long.
@@ -139,6 +304,7 @@ globalThis.PageVars = globalThis.PageVars || (() => {
         host: String(v.host || ""), path: String(v.path || ""), url: String(v.url || ""), title: String(v.title || ""),
         chain: Array.isArray(v.chain) ? v.chain.map(String).filter(Boolean) : [],
         label: String(v.label || ""), labelHow: String(v.labelHow || ""), strong: !!v.strong, tag: String(v.tag || ""),
+        part: String(v.part || "").slice(0, 200),
         value: cleanValue(v.value), seenAt: String(v.seenAt || ""), seenUrl: String(v.seenUrl || ""), seenTitle: String(v.seenTitle || ""),
         live: !!v.live, blocked: !!v.blocked, createdAt: String(v.createdAt || "")
       });
@@ -175,6 +341,7 @@ globalThis.PageVars = globalThis.PageVars || (() => {
     const v = {
       id: old ? old.id : newId(), name, host: p.host, path: p.path, url: String(pick.url), title: String(pick.title || ""),
       chain: pick.chain.map(String), label: String(pick.label || ""), labelHow: String(pick.labelHow || ""), strong: !!pick.strong, tag: String(pick.tag || ""),
+      part: String(pick.part || "").slice(0, 200),
       value: cleanValue(pick.value), seenAt: now.toISOString(), seenUrl: String(pick.url), seenTitle: String(pick.title || ""),
       live: true, blocked: false, createdAt: old ? old.createdAt : now.toISOString()
     };
@@ -208,7 +375,11 @@ globalThis.PageVars = globalThis.PageVars || (() => {
   // {{old}} -> {{new}} in a text (any spacing or case of old). Returns the text and how many were changed.
   function renameInText(text, oldName, newName) {
     let count = 0;
-    const out = String(text ?? "").replace(RE, (m, n) => same(n, oldName) ? (count++, `{{${newName}}}`) : m);
+    const out = String(text ?? "").replace(RE, (m, n) => {
+      if (isReserved(n)) return m;
+      const t = splitToken(n);
+      return same(t.name, oldName) ? (count++, `{{${newName}${t.spec !== null ? ":" + t.spec : ""}}}`) : m;
+    });
     return { text: out, count };
   }
   // The same over a tree of { title, children } (tasks, or template steps). Returns how many titles changed.
@@ -241,15 +412,29 @@ globalThis.PageVars = globalThis.PageVars || (() => {
         at = m.index + m[0].length;
         continue;
       }
-      const name = cleanName(m[1]);
+      const tok = splitToken(m[1]), name = cleanName(tok.name);
       if (!name) continue;
       if (m.index > at) out.push({ text: s.slice(at, m.index) });
-      const v = byName(store, name);
-      out.push({ name, raw: m[0], var: v, state: state(v) });
+      out.push(varSeg(store, name, tok.spec, m[0]));
       at = m.index + m[0].length;
     }
     if (at < s.length) out.push({ text: s.slice(at) });
     return out;
+  }
+
+  // One page variable in a text, with its part taken: state live | old | none | missing | nomatch | bad.
+  function varSeg(store, name, spec, raw) {
+    const v = byName(store, name), seg = { name, raw, var: v, state: state(v), spec };
+    if (!v) return seg;
+    const part = spec !== null && spec !== undefined ? spec : v.part;
+    seg.part = part || "";
+    if (spec !== null && spec !== undefined && parsePart(spec).error) return Object.assign(seg, { state: "bad", error: parsePart(spec).error });
+    if (!v.value) return seg;
+    const r = applyPart(v.value, part);
+    if (r.error) return Object.assign(seg, { state: "bad", error: r.error });
+    if (r.nomatch) return Object.assign(seg, { state: "nomatch" });
+    seg.value = r.text;
+    return seg;
   }
 
   // The text with every {{name}} that has a value filled in. One with no value stays as {{name}}.
@@ -260,12 +445,12 @@ globalThis.PageVars = globalThis.PageVars || (() => {
     const out = String(text ?? "").replace(RE, (m, n) => {
       const r = parseReserved(n);
       if (r) { if (r.error) { note(missing, n.trim()); return m; } return clockValue(r, store.clock, now); }
-      const name = cleanName(n);
+      const tok = splitToken(n), name = cleanName(tok.name);
       if (!name) return m;
-      const v = byName(store, name), st = state(v);
-      if (st === "live") return v.value;
-      if (st === "old") { note(old, v.name); return v.value; }
-      note(missing, v ? v.name : name);
+      const seg = varSeg(store, name, tok.spec, m);
+      if (seg.state === "live") return seg.value;
+      if (seg.state === "old") { note(old, seg.var.name); return seg.value; }
+      note(missing, seg.var ? seg.var.name + (tok.spec !== null ? ":" + tok.spec : "") : name);
       return m;
     });
     return { text: out, old, missing };
@@ -338,6 +523,16 @@ globalThis.PageVars = globalThis.PageVars || (() => {
     return `{{${seg.name}}} = ${seg.value}\nBuilt in: ${what}${when}, ${zoneLabel(r.zone || c.zone)}. Copy fills in the time you copy.`;
   }
 
+  // A tooltip for a page variable in a text (with its part).
+  function describeSeg(seg, now = new Date()) {
+    const v = seg.var;
+    if (!v) return describe(null, now);
+    if (seg.state === "bad") return `{{${seg.raw.slice(2, -2).trim()}}}: ${seg.error}`;
+    const partNote = seg.part ? `\nPart: ${seg.part}, of "${v.value}"` : "";
+    if (seg.state === "nomatch") return `{{${v.name}}}: the part (${seg.part}) isn't in the value now:\n"${v.value}"`;
+    return describe(v, now).replace(`= ${v.value}`, `= ${seg.value ?? v.value}`) + partNote;
+  }
+
   // A tooltip for one variable.
   function describe(v, now = new Date()) {
     if (!v) return "No such variable yet: right-click the element on its page > Save as a {{variable}} for Tasks…";
@@ -373,7 +568,7 @@ globalThis.PageVars = globalThis.PageVars || (() => {
   }
 
   return { STORAGE_KEY, MSG, RE, RESERVED, ZONES, CLOCK_DEFAULTS, isReserved, zoneOf, zoneLabel, normClock, parseReserved, clockValue, describeClock,
-    hasTokens, usesClock, cleanName, same, names, shape, specFor, hasVars, cleanValue, normalize, byName, byId, pageOf, sitePattern,
+    hasTokens, usesClock, splitToken, parsePart, applyPart, numberedWords, partFields, partSpec, partEditor, varSeg, describeSeg, cleanName, same, names, shape, specFor, hasVars, cleanValue, normalize, byName, byId, pageOf, sitePattern,
     put, rename, remove, restore, renameInText, renameInTree, state, segments, fill, tabsFor, applyReads, ago, describe,
     load, save, mutate, onChange };
 })();

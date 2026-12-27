@@ -14,6 +14,16 @@ In the task: blue = read from an open tab now, grey = the last value seen (its p
 Hover for where it came from. **{{ }}** at the top of Tasks lists them: copy the `{{name}}`, open the page, rename
 (tasks and templates using it are updated), delete, and Allow when Chrome doesn't let the extension read that site.
 
+## Only part of a value
+"Service Date: 12/22/2026 9:15 AM EST" but you want "9:15 AM": in the name box when saving (or **Part…** in Tasks > {{ }})
+choose *Take: Words number…* from 4 to 5 (the box numbers the words), and see the result live. Other ways:
+*Text between…* "2026" and "EST", *Characters number…*, *A pattern (regex)*, and *then drop N characters at the start /
+end*. The whole value is kept; the task shows and copies the part.
+
+Inline, in a task (replaces the saved part): `{{Service:words 4-5}}`, `{{Service:between "Date:" and "EST"}}`,
+`{{Service:chars 1-7}}`, `{{Service:trim 25,4}}`, `{{Service:/(\d+:\d+ [AP]M)/}}` (no `{` `}` inside a task's
+pattern), chained with `|`. Negative word / character numbers count from the end.
+
 ## Built in: the date and time
 No page needed; these are always there and can't be used as names for page variables.
 

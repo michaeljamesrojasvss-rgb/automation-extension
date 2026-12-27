@@ -187,3 +187,53 @@ test("built-in names are reserved: no page variable can take them, but names tha
   // a page variable saved as "date" before this version is dropped (the built-in wins)
   assert.equal(P.normalize({ vars: [{ name: "date", chain: ["x"] }] }).vars.length, 0);
 });
+
+// ---------------- part of a value ----------------
+const SD = "Service Date: 12/22/2026 9:15 AM EST";
+
+test("part of a value: between, words, characters, trim, pattern, and chains", () => {
+  const t = sp => P.applyPart(SD, sp).text;
+  assert.equal(t("words 4-5"), "9:15 AM");
+  assert.equal(t("words -3 to -2"), "9:15 AM");
+  assert.equal(t('between "2026" and "EST"'), "9:15 AM");
+  assert.equal(t('between 2026 and est'), "9:15 AM");                 // no quotes, any case
+  assert.equal(t('after "2026"'), "9:15 AM EST");
+  assert.equal(t('before "/"'), "Service Date: 12");
+  assert.equal(t("chars 1-7"), "Service");
+  assert.equal(t("chars -3 to -1"), "EST");
+  assert.equal(t("trim 25,4"), "9:15 AM");
+  assert.equal(t("/(\\d+:\\d+ [AP]M)/"), "9:15 AM");
+  assert.equal(t('between "Date:" and "EST" | words 2-3'), "9:15 AM");
+  assert.equal(t(""), SD);
+  assert.deepEqual(P.applyPart(SD, 'between "x" and "y"'), { text: "", nomatch: true });
+  assert.deepEqual(P.applyPart(SD, "words 9"), { text: "", nomatch: true });
+  assert.match(P.applyPart(SD, "/(/").error, /isn't valid/);
+  assert.match(P.applyPart(SD, "nonsense").error, /Couldn't read/);
+  assert.equal(P.numberedWords(SD), "1 Service · 2 Date: · 3 12/22/2026 · 4 9:15 · 5 AM · 6 EST");
+});
+
+test("the part editor's fields and the spec go both ways", () => {
+  for (const sp of ["words 4-5", "words -3 to -2", 'between "2026" and "EST" | trim 0,1', 'after "Date:"', "/a(b)/", "chars 2-4", "trim 1,2"])
+    assert.equal(P.partSpec(P.partFields(sp)), sp);
+  assert.equal(P.partFields("x | y").mode, "custom");
+  assert.equal(P.partSpec({ mode: "words", from: "4", to: "", trimStart: "", trimEnd: "" }), "words 4");
+  assert.equal(P.partSpec({ mode: "all", trimStart: "0", trimEnd: "0" }), "");
+});
+
+test("a saved part and an inline part: the task shows and copies only that part", () => {
+  const s = storeWith({ name: "Service", value: SD, part: "words 4-5" }, { name: "Raw", value: SD });
+  assert.equal(s.vars[0].part, "words 4-5");
+  assert.equal(P.fill("At {{Service}}", s).text, "At 9:15 AM");
+  assert.equal(P.fill('At {{Raw:between "2026" and "EST"}} on {{Raw:words 3}}', s).text, "At 9:15 AM on 12/22/2026");
+  assert.equal(P.fill("{{Service:words 1}}", s).text, "Service");      // inline replaces the saved part
+  const r = P.fill("{{Raw:words 99}} {{Raw:oops}}", s);
+  assert.equal(r.text, "{{Raw:words 99}} {{Raw:oops}}");
+  assert.deepEqual(r.missing, ["Raw:words 99", "Raw:oops"]);
+  const seg = P.segments("{{Raw:words 99}} {{Raw:oops}} {{Service}}", s).filter(x => x.state);
+  assert.deepEqual(seg.map(x => x.state), ["nomatch", "bad", "live"]);
+  assert.match(P.describeSeg(seg[0]), /isn't in the value now/);
+  assert.match(P.describeSeg(seg[2]), /= 9:15 AM[\s\S]*Part: words 4-5/);
+  // names and renames see through the part
+  assert.deepEqual(P.names("{{Raw:words 3}} {{Service}}"), ["Raw", "Service"]);
+  assert.equal(P.renameInText("{{raw:words 3}} {{Raw}}", "Raw", "Visit").text, "{{Visit:words 3}} {{Visit}}");
+});

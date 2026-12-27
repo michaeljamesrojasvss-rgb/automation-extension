@@ -205,6 +205,15 @@
   #varDialog .frow input{font-family:ui-monospace,monospace;font-size:12px}
   #varDialog details{margin:4px 0 8px}
   #varDialog summary{cursor:pointer;color:var(--accent);font-size:12px}
+  .pv.nomatch{background:#fff4d6;color:#8a6100;box-shadow:inset 0 -1px 0 #f0d58a;font-family:ui-monospace,monospace;font-size:12px}
+  .pe{margin-top:6px;padding:6px 8px;border:1px solid var(--line);border-radius:4px;background:#fafbfc}
+  .pe-row{display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin:3px 0}
+  .pe-row input,.pe-row select{flex:1;min-width:90px;padding:3px 6px;font:inherit;border:1px solid #bbb;border-radius:3px}
+  .pe-row input.pe-n{flex:0 0 52px;min-width:0}
+  .pe-k{color:#555;font-size:12px}
+  .pe-words{color:var(--muted);font-size:11px;word-break:break-word;margin:2px 0}
+  .pe-res{margin-top:4px;font-weight:600;color:#1f6b33;word-break:break-word}
+  .pe-res.bad{color:#b71c1c;font-weight:400}
   #varDialog footer{display:flex;gap:6px;margin-top:10px}
   #varDialog footer .grow{flex:1}
   [hidden]{display:none!important}
@@ -327,7 +336,7 @@
   </dialog>
   <dialog id="varDialog">
     <h3>Page variables</h3>
-    <p class="hint">Built-in ones like <code>{{DATE}}</code> and <code>{{NOW}}</code> are at the bottom. Right-click anything on a web page → <b>Save as a {{variable}} for Tasks…</b> and give it a name. Then write <code>{{name}}</code> in a task: the task shows the value from the page, and ⧉ copies the text with the value filled in. Blue = read from an open tab now, grey = the last value seen (its page isn't open), yellow = no value yet, green = the date or time.</p>
+    <p class="hint">Built-in ones like <code>{{DATE}}</code> and <code>{{NOW}}</code> are at the bottom. Right-click anything on a web page → <b>Save as a {{variable}} for Tasks…</b> and give it a name. Then write <code>{{name}}</code> in a task: the task shows the value from the page, and ⧉ copies the text with the value filled in. Blue = read from an open tab now, grey = the last value seen (its page isn't open), yellow = no value yet, green = the date or time. <b>Part…</b> keeps only part of a value (say just the time out of "Service Date: 12/22/2026 9:15 AM EST"); a task can also ask inline, like <code>{{Service:words 4-5}}</code>.</p>
     <h4>Saved from pages</h4>
     <ul id="varList"></ul>
     <h4>Built in: the date and time</h4>
