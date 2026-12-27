@@ -1,7 +1,7 @@
 // Where the extension's alerts pop up (Settings > Notifications, and Tasks > Settings).
 // Chrome's own notifications always go where Windows puts them, so for any other place the extension shows
-// its alerts in a small window of its own (alert/alert.html), placed at that spot of the monitor you last
-// used Chrome on. Loaded by background.js with importScripts, by pages with a <script> tag; node tests require() it.
+// its alerts in a small window of its own (alert/alert.html), placed at that spot of your main monitor
+// (or of the monitor you last used Chrome on, if you choose that). Loaded by background.js with importScripts, by pages with a <script> tag; node tests require() it.
 (root => {
   const STORAGE_KEY = "alertSettings";
   const POSITIONS = {
@@ -14,7 +14,8 @@
     "center": "Middle of the screen",
     "system": "Windows notification (where Windows puts it)"
   };
-  const DEFAULTS = { position: "bottom-left", front: false };
+  const SCREENS = { primary: "Main monitor", chrome: "The monitor I last used Chrome on" };
+  const DEFAULTS = { position: "bottom-left", screen: "primary", front: false };
   const MARGIN = 16;                 // gap between the alert window and the edge of the screen
   const WIDTH = 380;
 
@@ -22,20 +23,22 @@
     const src = s && typeof s === "object" ? s : {};
     return {
       position: Object.prototype.hasOwnProperty.call(POSITIONS, src.position) ? src.position : DEFAULTS.position,
+      screen: Object.prototype.hasOwnProperty.call(SCREENS, src.screen) ? src.screen : DEFAULTS.screen,
       front: src.front === true
     };
   }
   const usesWindow = s => norm(s).position !== "system";
 
   // Rough outer height for n alerts before the window measures itself (title bar + a card each).
-  const estimateHeight = n => 44 + Math.max(1, n) * 104;
+  const estimateHeight = n => 40 + Math.max(1, n) * 112;
 
   const overlap = (a, b) => Math.max(0, Math.min(a.left + a.width, b.left + b.width) - Math.max(a.left, b.left)) *
                             Math.max(0, Math.min(a.top + a.height, b.top + b.height) - Math.max(a.top, b.top));
 
-  // The monitor that holds most of `box` (a Chrome window), else the main one.
-  function displayFor(displays, box) {
+  // The monitor that holds most of `box` (a Chrome window), else the main one. screen "primary": always the main one.
+  function displayFor(displays, box, screen = "chrome") {
     if (!displays || !displays.length) return null;
+    if (screen === "primary") return displays.find(d => d.isPrimary) || displays[0];
     let best = null, bestArea = 0;
     for (const d of displays) { const a = box ? overlap(d.bounds, box) : 0; if (a > bestArea) { best = d; bestArea = a; } }
     return best || displays.find(d => d.isPrimary) || displays[0];
@@ -63,7 +66,7 @@
   async function load() { return norm((await chrome.storage.local.get(STORAGE_KEY))[STORAGE_KEY]); }
   const save = s => chrome.storage.local.set({ [STORAGE_KEY]: norm(s) });
 
-  const api = { STORAGE_KEY, POSITIONS, DEFAULTS, MARGIN, WIDTH, norm, usesWindow, estimateHeight, displayFor, place, keepEdge, load, save };
+  const api = { STORAGE_KEY, POSITIONS, SCREENS, DEFAULTS, MARGIN, WIDTH, norm, usesWindow, estimateHeight, displayFor, place, keepEdge, load, save };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.AlertConfig = api;
 })(typeof self !== "undefined" ? self : this);

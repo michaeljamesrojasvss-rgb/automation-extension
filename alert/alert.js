@@ -5,6 +5,8 @@
   const $ = id => document.getElementById(id);
   const send = (act, id, index) => chrome.runtime.sendMessage({ type: "extAlert", act, id, index }).catch(() => {});
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
+  const APP = "WO Status Checker";
+  const ICON = "../tasks/timer-128.png";
   const seen = new Set();
   const timers = new Map();
 
@@ -24,11 +26,16 @@
   function render(list) {
     list = (Array.isArray(list) ? list : []).filter(a => !a.expires || a.expires > Date.now());
     if (!list.length) { window.close(); return; }
+    document.title = list.length > 1 ? `${list[0].title} (+${list.length - 1} more)` : list[0].title;   // the title bar Chrome adds
     let ring = false;
     $("cards").replaceChildren(...list.map(a => {
       const key = a.id + "@" + a.at;
       const card = el("div", "card" + (seen.has(key) ? "" : " fresh"));
       if (!seen.has(key)) { seen.add(key); if (!a.silent) ring = true; }
+      const app = el("div", "app");
+      const icon = document.createElement("img"); icon.src = ICON; icon.alt = "";
+      app.append(icon, el("span", "", APP + " · " + new Date(a.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })));
+      card.append(app);
       const body = el("div", "body");
       body.title = "Open";
       body.append(el("div", "title", a.title));

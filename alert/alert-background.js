@@ -1,8 +1,8 @@
 // The extension's alerts, background side (loaded by background.js with importScripts, after alert-config.js).
 // ExtAlert works like chrome.notifications (create, update, clear, getAll, onButtonClicked, onClicked), so features
 // call it instead. With the position set to "Windows notification" it is chrome.notifications; otherwise every
-// alert is a card in one small window (alert/alert.html) at the chosen corner of the monitor you last used
-// Chrome on. The cards live in chrome.storage.session, so the window and the worker agree after a restart.
+// alert is a card in one small window (alert/alert.html) at the chosen corner of the main monitor (or the
+// monitor you last used Chrome on). The cards live in chrome.storage.session, so the window and the worker agree after a restart.
 const ExtAlert = (() => {
   const LIST = "extAlerts";          // chrome.storage.session: [{ id, title, message, contextMessage, buttons, sticky, silent, expires, at }]
   const WIN = "extAlertWin";         // chrome.storage.session: id of the alert window
@@ -28,10 +28,10 @@ const ExtAlert = (() => {
     try { chrome.system.display.getInfo(d => { void chrome.runtime.lastError; r(d || []); }); } catch { r([]); }
   });
 
-  // The work area of the monitor with the Chrome window you last used.
-  async function workArea() {
+  // The work area of the main monitor, or of the one with the Chrome window you last used (Settings > Notifications).
+  async function workArea(settings) {
     const win = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null);
-    const d = AlertConfig.displayFor(await displays(), win && win.width ? win : null);
+    const d = AlertConfig.displayFor(await displays(), win && win.width ? win : null, settings.screen);
     if (d) return d.workArea;
     return win && win.width ? { left: win.left, top: win.top, width: win.width, height: win.height } : null;
   }
@@ -39,7 +39,7 @@ const ExtAlert = (() => {
   // Where a window of `size` goes for the current setting (the snooze window uses it too). {} = let Chrome pick.
   async function placeBox(size, settings) {
     const s = settings || await AlertConfig.load();
-    const area = await workArea();
+    const area = await workArea(s);
     return area ? AlertConfig.place(area, s.position, size) : { width: size.width, height: size.height };
   }
 
