@@ -4,7 +4,8 @@ const OptionsViews = (() => {
     status: { button: "topStatus", panel: "viewStatus", hash: "" },
     prompt: { button: "topPrompt", panel: "viewPrompt", hash: "#prompt" },
     stamp:  { button: "topStamp",  panel: "viewStamp",  hash: "#stamp" },
-    alerts: { button: "topAlerts", panel: "viewAlerts", hash: "#alerts" }
+    alerts: { button: "topAlerts", panel: "viewAlerts", hash: "#alerts" },
+    speed:  { button: "topSpeed",  panel: "viewSpeed",  hash: "#speed" }
   };
   const DEFAULT_VIEW = "status";
   const el = id => document.getElementById(id);

@@ -1812,10 +1812,12 @@
       new Promise(r => setTimeout(r, ms))
     ]);
   }
-  const usesVars = () => {
+  // Does any task use a page variable / a date-time variable? Asked every few seconds, so worked out once per copy of the tasks.
+  const perDoc = fn => { let seen = null, val = false; return () => { if (seen !== doc) { seen = doc; val = fn(); } return val; }; };
+  const usesVars = perDoc(() => {
     const look = list => list.some(n => PageVars.hasVars(n.title) || look(n.children));
     return look(doc.tasks);
-  };
+  });
   // While this view is on screen and a task uses a variable, keep the values fresh (pages change without reloading).
   let pollTimer = 0;
   function startPolling() {
@@ -1839,7 +1841,7 @@
   addEventListener("focus", () => { if (pvars.vars.length && usesVars()) readVars(); });
   // Built-in date / time variables: redraw when the minute changes, if a task uses one.
   let shownMinute = Math.floor(Date.now() / 60000);
-  const usesClock = () => { const look = list => list.some(n => PageVars.usesClock(n.title) || look(n.children)); return look(doc.tasks); };
+  const usesClock = perDoc(() => { const look = list => list.some(n => PageVars.usesClock(n.title) || look(n.children)); return look(doc.tasks); });
   setInterval(() => {
     const m = Math.floor(Date.now() / 60000);
     if (m === shownMinute) return;

@@ -202,12 +202,20 @@
   // ---------- tracking numbers of the selected emails (read from the list, no need to open them) ----------
   const picked = new Map();   // convId -> tracking number ("" if none found); rows that scroll out of view keep their entry
   const isSel = row => row.getAttribute("aria-selected") === "true" || !!row.querySelector('input[type="checkbox"]:checked, [role="checkbox"][aria-checked="true"]');
+  // Remembered per row while its text and labels stay the same (innerText makes the browser lay the page out).
+  const trackSeen = new WeakMap();
   function trackingOf(row) {
-    const parts = [row.getAttribute("aria-label") || "", row.innerText || ""];
-    for (const e of row.querySelectorAll("[title],[aria-label]")) parts.push(e.getAttribute("title") || "", e.getAttribute("aria-label") || "");
+    const attrs = [];
+    for (const e of row.querySelectorAll("[title],[aria-label]")) attrs.push(e.getAttribute("title") || "", e.getAttribute("aria-label") || "");
+    const sig = (row.getAttribute("aria-label") || "") + "\u0001" + row.textContent + "\u0001" + attrs.join("\u0001");
+    const seen = trackSeen.get(row);
+    if (seen && seen.sig === sig) return seen.value;
+    const parts = [row.getAttribute("aria-label") || "", row.innerText || "", ...attrs];
     const t = parts.join(" \n ");
     const m = /tracking\s*(?:number|no\.?|#)?\s*[:#-]?\s*(\d{6,})/i.exec(t) || /\bTN[\s_-]?(\d{6,})/i.exec(t);
-    return m ? m[1] : "";
+    const value = m ? m[1] : "";
+    trackSeen.set(row, { sig, value });
+    return value;
   }
   const pickedIds = () => [...new Set([...picked.values()].filter(Boolean))];
   function updatePicked() {
@@ -255,7 +263,7 @@
       const wantCat = inbox && !tagged;
       const wantRead = cfg.readBtn !== false && (!inbox || tagged);
       if (!wantCat && !wantRead) { if (bar) bar.remove(); continue; }
-      if (getComputedStyle(row).position === "static") row.style.position = "relative";
+      if (row.style.position !== "relative" && getComputedStyle(row).position === "static") row.style.position = "relative";
       if (!bar) { bar = document.createElement("div"); bar.className = "woc-bar"; row.appendChild(bar); }
 
       let cb = bar.querySelector(".woc-cat");
@@ -292,8 +300,16 @@
       } else if (tb) tb.remove();
     }
   }
-  let raf = 0;
-  const schedule = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; refreshButtons(); }); };
+  // Outlook changes its page many times a second: look again on the next frame after a quiet spell, then at most every
+  // speed.outlookRefreshMs (Settings > Speed) while it keeps changing.
+  let speed = SpeedConfig.DEFAULTS;
+  let raf = 0, gapTimer = 0, lastRefresh = -Infinity;
+  const schedule = () => {
+    if (raf || gapTimer) return;
+    const wait = speed.outlookRefreshMs - (performance.now() - lastRefresh);
+    if (wait > 0) { gapTimer = setTimeout(() => { gapTimer = 0; schedule(); }, wait); return; }
+    raf = requestAnimationFrame(() => { raf = 0; lastRefresh = performance.now(); refreshButtons(); });
+  };
   // ignore changes we make ourselves inside our own buttons/panel/toast, otherwise this would loop forever
   const OURS = ".woc-bar,#woc-toast,#woc-panel,#woc-pill";
   const onMut = muts => { if (muts.every(m => m.target.nodeType === 1 && m.target.closest && m.target.closest(OURS))) return; schedule(); };
@@ -302,7 +318,11 @@
   new MutationObserver(onMut).observe(document.documentElement, { attributes: true, attributeFilter: ["data-convid"], subtree: true });
   new MutationObserver(onMut).observe(document.documentElement, { attributes: true, attributeFilter: ["aria-selected", "aria-checked"], subtree: true });
   for (const ev of ["click", "keyup"]) addEventListener(ev, () => setTimeout(schedule, 60), true);   // checkbox ticks change a property, not an attribute
-  setInterval(() => { if (!document.hidden) refreshButtons(); }, 1500);   // safety net: also follows folder changes
+  let safety = 0;
+  const startSafety = () => { clearInterval(safety); safety = setInterval(() => { if (!document.hidden) refreshButtons(); }, speed.outlookSafetyMs); };   // safety net: also follows folder changes
+  startSafety();
+  SpeedConfig.load().then(s => { speed = s; startSafety(); }).catch(() => {});
+  SpeedConfig.onChange(s => { speed = s; startSafety(); });
 
   // ---------- AI suggestion panel ----------
   const h = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };

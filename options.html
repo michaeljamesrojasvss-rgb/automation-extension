@@ -39,7 +39,7 @@
   #ssites{height:70px} #stest{height:90px}
 </style></head>
 <body>
-  <div class="top"><button id="topStatus" class="on">Status lists</button><button id="topPrompt">Email AI prompt</button><button id="topStamp">Timestamp</button><button id="topAlerts">Notifications</button></div>
+  <div class="top"><button id="topStatus" class="on">Status lists</button><button id="topPrompt">Email AI prompt</button><button id="topStamp">Timestamp</button><button id="topAlerts">Notifications</button><button id="topSpeed">Speed</button></div>
   <div id="viewStatus">
   <h2>Status lists</h2>
   <div class="tabs" id="tabs"></div>
@@ -167,6 +167,13 @@
     </div>
     <div class="row"><button class="act" id="atest" type="button">Show a test alert</button><span id="aflash" style="color:#2a7a2a"></span></div>
   </div>
+  <div id="viewSpeed" hidden>
+    <h2>Speed</h2>
+    <p class="help">How often the extension's scripts look again on busy pages. The usual values suit most computers; higher numbers use less of your computer. Saved as soon as you change one.</p>
+    <div id="speedFields"></div>
+    <div class="row"><button class="act" id="speedReset">Back to the usual</button> <span id="sflash"></span></div>
+    <p class="help">Tasks has its own speed settings in Tasks &gt; ⚙ Settings &gt; Keeping the list quick.</p>
+  </div>
   <script src="settings.js"></script>
   <script src="prompt.js"></script>
   <script src="stamp/stamp-config.js"></script>
@@ -179,4 +186,6 @@
   <script src="options-stamp.js"></script>
   <script src="alert/alert-config.js"></script>
   <script src="options-alerts.js"></script>
+  <script src="speed-config.js"></script>
+  <script src="options-speed.js"></script>
 </body></html>
