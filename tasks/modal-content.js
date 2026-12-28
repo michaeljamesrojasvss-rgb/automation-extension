@@ -6,6 +6,10 @@
 // * runs in every frame of the page, because the keys go to the frame you last clicked in; the top frame
 //   draws the pop-up, sub-frames only pass the shortcut on (through the background)
 // * adds nothing to the page until first used, then one fixed box: the page never moves or resizes
+// * "Keep it open across pages and tabs" (off by default): opening or closing it in one tab does the same in
+//   the others, and a page you go to shows it if it was open. Only the tab you can see draws it: a tab in the
+//   background shows it when you go to it, and puts it away when you leave. On those pages it doesn't take the
+//   keyboard unless that is turned on too (click in it to type).
 // * always on top: it is shown in the browser's top layer (a modal dialog when it takes the keyboard, a popover
 //   while only held), above every z-index, transform and stacking trick a page uses (Salesforce has many); if
 //   the page opens its own dialog or popover afterwards, the pop-up moves back on top of it
@@ -70,6 +74,7 @@
   // ---------------- the pop-up (top frame only) ----------------
   let host = null, pop = null, wrap = null, panel = null, frame = null;
   let state = "closed";                          // closed | open (toggle, or clicked in) | held (keys down) | sticky (kept by the mouse)
+                                                 // | shown (open in another tab or page, without the keyboard)
   let prevFocus = null, wantFocus = false, leaveTimer = 0;
   let reshows = [];
   const extOrigin = new URL(chrome.runtime.getURL("")).origin;
@@ -171,7 +176,7 @@
   function putOnTop() {
     hideTop();
     try {
-      if (wantFocus || state === "open") wrap.showModal();
+      if (wantFocus) wrap.showModal();
       else { pop.showPopover(); wrap.setAttribute("open", ""); }
     } catch (e) {                                // no top layer here: the highest z-index has to do
       wrap.setAttribute("open", "");
@@ -197,9 +202,11 @@
   new MutationObserver(list => {
     for (const m of list) if (m.target.tagName === "DIALOG" && m.target.open) requestAnimationFrame(() => pageWentOnTop(m.target));
   }).observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ["open"] });
-  function close() {
+  // share: tell the other tabs (a close the user made); a tab only putting it away for itself doesn't
+  function close(share = true) {
     clearTimeout(leaveTimer); clearTimeout(holdTimer);
     if (state === "closed") return;
+    if (share && settings.syncOpen) TasksModal.saveOpen(false);
     state = "closed";
     chord.shown = false;
     const hadFocus = focusInside();
@@ -212,11 +219,14 @@
     prevFocus = null;
   }
   // Clicked into the pop-up while it was only held or kept by the mouse: now it stays like toggle mode.
-  function focusMoved() { if ((state === "sticky" || state === "held") && focusInside()) state = "open"; }
+  function focusMoved() { if ((state === "sticky" || state === "held" || state === "shown") && focusInside()) state = "open"; }
 
   function apply(action) {
     if (!settings || !settings.on) return;
-    if (action === "toggle") { if (state === "closed") open("open"); else close(); }
+    if (action === "toggle") {
+      if (state === "closed") { open("open"); if (settings.syncOpen) TasksModal.saveOpen(true); }
+      else close();
+    }
     else if (action === "show") { if (state === "closed") open("held"); }
     else if (action === "hide") {
       if (state !== "held") return;
@@ -233,10 +243,22 @@
     else if (msg.type === MSG.TOGGLE) apply("toggle");
     else if (msg.type === MSG.FRAME) apply(msg.action);
   });
+  // ---- open across pages and tabs: only the visible tab draws it ----
+  let sharedOpen = false;
+  function followShared() {
+    if (!settings || !settings.on || !settings.syncOpen) return;
+    if (document.visibilityState !== "visible") { if (state === "shown") close(false); return; }
+    if (sharedOpen && state === "closed") open(settings.syncFocus ? "open" : "shown");
+    else if (!sharedOpen && state !== "closed" && state !== "held" && state !== "sticky") close(false);
+  }
+  TasksModal.onOpenChange(v => { sharedOpen = v; followShared(); });
+  document.addEventListener("visibilitychange", followShared);
+
   onChange(s => {
     settings = s;
-    if (!s.on) close();
+    if (!s.on) close(false);
+    followShared();
     restyle();
   });
-  load().then(s => { settings = s; restyle(); });
+  Promise.all([load(), TasksModal.loadOpen()]).then(([s, o]) => { settings = s; sharedOpen = o; restyle(); followShared(); });
 })();

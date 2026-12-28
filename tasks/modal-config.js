@@ -4,6 +4,7 @@
 // look (STYLE), so nothing is hard-coded in the other files.
 globalThis.TasksModal = globalThis.TasksModal || (() => {
   const STORAGE_KEY = "tasksModal";
+  const OPEN_KEY = "tasksModalOpen";             // { open, at }: shared open / closed, when "keep it open across pages" is on
   const VIEW = "modal";                          // tasks.html?view=modal
   const ALL_SITES = "https://*/*";               // must be in optional_host_permissions
   const SCRIPT_FILES = ["tasks/modal-config.js", "tasks/modal-content.js"];
@@ -42,6 +43,8 @@ globalThis.TasksModal = globalThis.TasksModal || (() => {
     holdStayOnMouse: true,                       // hold mode: let go with the mouse on it and it stays open to click in
     ignoreAltGr: true,                           // AltGr (= Ctrl+Alt on many keyboards) never opens it
     allSites: false,
+    syncOpen: false,                             // open in one tab = open in every tab and after going to another page
+    syncFocus: false,                            // ...and each page that shows it that way gives it the keyboard
     command: "panel"                             // what Alt+Shift+T (the Open Tasks shortcut) opens
   };
   for (const [k, [def]] of Object.entries(NUMBERS)) DEFAULTS[k] = def;
@@ -84,6 +87,7 @@ globalThis.TasksModal = globalThis.TasksModal || (() => {
       closeOnEsc: bool("closeOnEsc"), closeOnOutside: bool("closeOnOutside"),
       holdStayOnMouse: bool("holdStayOnMouse"), ignoreAltGr: bool("ignoreAltGr"),
       allSites: src.allSites === true,
+      syncOpen: bool("syncOpen"), syncFocus: bool("syncFocus"),
       command: Object.prototype.hasOwnProperty.call(OPENS, src.command) ? src.command : DEFAULTS.command
     };
     const m = src.mods && typeof src.mods === "object" ? src.mods : DEFAULTS.mods;
@@ -181,7 +185,15 @@ globalThis.TasksModal = globalThis.TasksModal || (() => {
       if (area === "local" && changes[STORAGE_KEY]) cb(normalize(changes[STORAGE_KEY].newValue));
     });
   }
-  return { STORAGE_KEY, VIEW, ALL_SITES, SCRIPT_FILES, MSG, MODES, POSITIONS, OPENS, MOD_KEYS, MOD_NAMES, NUMBERS, DEFAULTS, STYLE,
+  // The shared open / closed state (only used with syncOpen).
+  const loadOpen = async () => { const v = (await chrome.storage.local.get(OPEN_KEY))[OPEN_KEY]; return !!(v && v.open === true); };
+  const saveOpen = open => chrome.storage.local.set({ [OPEN_KEY]: { open: !!open, at: Date.now() } });
+  function onOpenChange(cb) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === "local" && changes[OPEN_KEY]) cb(!!(changes[OPEN_KEY].newValue && changes[OPEN_KEY].newValue.open === true));
+    });
+  }
+  return { STORAGE_KEY, OPEN_KEY, loadOpen, saveOpen, onOpenChange, VIEW, ALL_SITES, SCRIPT_FILES, MSG, MODES, POSITIONS, OPENS, MOD_KEYS, MOD_NAMES, NUMBERS, DEFAULTS, STYLE,
     normalize, normKey, keyOfEvent, label, createChord, load, save, onChange };
 })();
 if (typeof module !== "undefined") module.exports = globalThis.TasksModal;

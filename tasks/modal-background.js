@@ -31,6 +31,7 @@ importScripts("tasks/modal-config.js");
 
   chrome.runtime.onInstalled.addListener(sync);
   chrome.runtime.onStartup.addListener(sync);
+  chrome.runtime.onStartup.addListener(() => TasksModal.saveOpen(false));   // a new Chrome starts with it closed
   chrome.permissions.onAdded.addListener(sync);
   chrome.permissions.onRemoved.addListener(sync);
   TasksModal.onChange(sync);

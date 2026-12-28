@@ -34,6 +34,8 @@ test("defaults: on, Ctrl+Alt alone, press to toggle, in the middle; every number
   assert.equal(d.position, "center");
   assert.equal(d.command, "panel");
   assert.equal(d.allSites, false);
+  assert.equal(d.syncOpen, false);
+  assert.equal(d.syncFocus, false);
   for (const [k, [def]] of Object.entries(M.NUMBERS)) assert.equal(d[k], def, k);
   assert.equal(M.label(d), "Ctrl+Alt");
 });
@@ -49,7 +51,9 @@ test("repairs bad values, clamps numbers, keeps good ones", () => {
   assert.equal(s.key, "Space");
   assert.equal(s.command, "popup");
   assert.equal(s.allSites, false);
-  assert.deepEqual(M.normalize({ mods: {} }).mods, M.DEFAULTS.mods);   // no modifier at all: back to the default
+  assert.deepEqual(M.normalize({ mods: {} }).mods, M.DEFAULTS.mods);
+  assert.equal(M.normalize({ syncOpen: true, syncFocus: "yes" }).syncOpen, true);
+  assert.equal(M.normalize({ syncOpen: true, syncFocus: "yes" }).syncFocus, false);   // no modifier at all: back to the default
 });
 test("key names", () => {
   assert.equal(M.normKey("K"), "k");

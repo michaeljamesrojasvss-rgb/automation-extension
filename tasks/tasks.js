@@ -1085,8 +1085,10 @@
       e.preventDefault();
       $("setModalKey").value = e.key === "Backspace" || e.key === "Delete" ? "" : TasksModal.normKey(TasksModal.keyOfEvent(e));
     };
+    $("setModalSync").onchange = syncChanged;
     $("setModalReset").onclick = () => fillModalSettings(TasksModal.normalize(Object.assign({}, TasksModal.DEFAULTS, { allSites: $("setModalAll").checked })));
   }
+  const syncChanged = () => { $("setModalSyncFocusRow").hidden = !$("setModalSync").checked; };
   function fillModalSettings(m) {
     buildModalSettings();
     $("setModalOn").checked = m.on;
@@ -1094,6 +1096,9 @@
     $("setModalKey").value = m.key;
     $("setModalMode").value = m.mode;
     $("setModalAll").checked = m.allSites;
+    $("setModalSync").checked = m.syncOpen;
+    $("setModalSyncFocus").checked = m.syncFocus;
+    syncChanged();
     $("setModalCmd").value = m.command;
     $("setModalCmdLabel").textContent = `The Open Tasks shortcut (${$("keys").textContent})`;
     $("setModalPos").value = m.position;
@@ -1110,6 +1115,7 @@
     if (!TasksModal.MOD_KEYS.some(k => mods[k])) { alert("Pop-up shortcut: tick at least one of Ctrl, Alt, Shift, Win."); return null; }
     const out = {
       on: $("setModalOn").checked, mods, key: $("setModalKey").value, mode: $("setModalMode").value, allSites: $("setModalAll").checked,
+      syncOpen: $("setModalSync").checked, syncFocus: $("setModalSyncFocus").checked,
       command: $("setModalCmd").value, position: $("setModalPos").value, closeOnEsc: $("setModalEsc").checked,
       closeOnOutside: $("setModalOutside").checked, holdStayOnMouse: $("setModalStay").checked, ignoreAltGr: $("setModalAltGr").checked
     };
@@ -1163,6 +1169,8 @@
     modalNew.allSites = modalNew.allSites && allowed;
     $("setDialog").close();
     await TasksEdge.save({ on: $("setEdgeOn").checked, side: $("setEdgeSide").value, allSites });
+    // turned on here: start shared as this view is (open, if this is the pop-up), not from an old value
+    if (modalNew.syncOpen && !modal.syncOpen) await TasksModal.saveOpen(inModal);
     await TasksModal.save(modalNew);
     const alertPos = $("setAlertPos").value, alertNow = await AlertConfig.load();
     await AlertConfig.save(alertPos === "system" ? Object.assign(alertNow, { style: "system" }) : Object.assign(alertNow, { style: "window", position: alertPos }));
@@ -1649,13 +1657,14 @@
     document.addEventListener("keyup", e => run(chord.up(e, performance.now()), e), true);
     document.addEventListener("pointerdown", () => chord.pointer(), true);
     addEventListener("blur", () => { clearTimeout(holdTimer); chord.blur(); });
-    // The page says it opened the pop-up for typing: take the keyboard (the selected task, else the add box).
-    addEventListener("message", e => {
-      if (e.source !== parent || !e.data || e.data.type !== TasksModal.MSG.OPENED || !e.data.focus) return;
-      const row = focusId && rowOf(focusId);
-      if (row) row.focus(); else $("newTitle").focus();
-    });
   }
+  // The page says it opened the pop-up for typing: take the keyboard (the selected task, else the add box).
+  // Listening from the start: the page says so as soon as this frame has loaded, before the tasks are read.
+  if (inModal) addEventListener("message", e => {
+    if (e.source !== parent || !e.data || e.data.type !== TasksModal.MSG.OPENED || !e.data.focus) return;
+    const row = focusId && rowOf(focusId);
+    if (row) row.focus(); else $("newTitle").focus();
+  });
   TasksModal.onChange(s => { modal = s; drawModalKeys(); });
 
   // ---------------- page variables ----------------
