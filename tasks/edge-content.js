@@ -9,7 +9,8 @@
   if (window.top !== window || window.__tasksEdgeLoaded) return;
   window.__tasksEdgeLoaded = true;
 
-  const { MSG, DOCK_PORT, VIEW, load, onChange } = TasksEdge;
+  const { MSG, DOCK_PORT, VIEW, LOADING, load, onChange } = TasksEdge;
+  const extOrigin = new URL(chrome.runtime.getURL("")).origin;
   const OPEN_DELAY_MS = 150, HIDE_DELAY_MS = 450, SLIDE_MS = 160;
 
   let settings = null, docked = false;
@@ -25,6 +26,10 @@
     #panel{position:absolute;inset:0;background:#fff;visibility:hidden;transition:visibility 0s ${SLIDE_MS}ms}
     #box.open #panel{visibility:visible;transition-delay:0s;box-shadow:0 0 18px rgba(0,0,0,.35)}
     iframe{display:block;width:100%;height:100%;border:0;color-scheme:light}
+    iframe.loading{opacity:0}                    /* not visibility:hidden: Chrome stops drawing hidden frames */
+    #ph{position:absolute;inset:0;display:flex;align-items:flex-start;justify-content:center;padding-top:60px;
+      background:${LOADING.background};color:${LOADING.color};font:13px system-ui,"Segoe UI",sans-serif}
+    #ph[hidden]{display:none}
     #tab{position:absolute;top:50%;width:16px;height:92px;margin-top:-46px;padding:0;border:0;pointer-events:auto;cursor:pointer;
       background:#0f548c;color:#fff;font:600 11px/16px system-ui,"Segoe UI",sans-serif;letter-spacing:.5px;writing-mode:vertical-rl;
       text-align:center;opacity:.75;box-shadow:0 1px 5px rgba(0,0,0,.35)}
@@ -71,7 +76,13 @@
       frame.title = "Tasks";
       frame.allow = "clipboard-write *";
       frame.src = chrome.runtime.getURL(`tasks/tasks.html?view=${VIEW}`);
-      box.querySelector("#panel").append(frame);
+      frame.className = "loading";                                 // until the tasks are drawn: the Loading line instead of white
+      const ph = document.createElement("div"); ph.id = "ph"; ph.textContent = LOADING.text;
+      box.querySelector("#panel").append(ph, frame);
+      addEventListener("message", e => {
+        if (!frame || e.source !== frame.contentWindow || e.origin !== extOrigin || !e.data || e.data.type !== MSG.PAINTED) return;
+        frame.classList.remove("loading"); ph.hidden = true;
+      });
     }
     open = true;
     box.classList.add("open");

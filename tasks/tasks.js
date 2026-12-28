@@ -495,6 +495,15 @@
       try { localStorage.setItem(FIRST_PAINT.snapKey, JSON.stringify({ v: 1, html })); } catch { /* full or off: next opening just waits */ }
     }, FIRST_PAINT.snapSaveMs);
   }
+  // Drawn over a web page (auto-hide panel, pop-up): tell the page once tasks are on screen (the saved first screen
+  // or the real list), so it shows this frame only then and never an empty white box (edge-content.js, modal-content.js).
+  let paintedSent = false;
+  function tellPainted() {
+    if (paintedSent || !onPage) return;
+    paintedSent = true;
+    requestAnimationFrame(() => setTimeout(() => { try { parent.postMessage({ type: TasksModal.MSG.PAINTED }, "*"); } catch { /* page gone */ } }, 0));
+  }
+  if ($("open").classList.contains("snap")) tellPainted();
   // A view nobody can see (a tab in the background, a hidden pop-up) redraws only once it is seen again.
   let hiddenDoc = null;
   const unseen = () => document.visibilityState === "hidden";
@@ -522,6 +531,7 @@
     if (next) {
       ["crumbs", "focusHead", "pageEmpty", "add"].forEach(id => { $(id).hidden = true; });
       drawUpNext();
+      tellPainted();
       return;
     }
     const z = zoomId() ? TaskStore.find(doc, zoomId()) : null;
@@ -581,6 +591,7 @@
     syncList(ulOpen, wantOpen);
     syncList(ulDone, wantDone);
     ulOpen.classList.remove("snap");
+    tellPainted();
     if (mode === "all" && !node && openLimit === Infinity && !editingId) saveSnap();
     drawArchLine(!node && !pageEmpty && (showDone || !TaskStore.split(doc).done.length));
     for (const [id, e] of rowCache) if (e.gen !== drawGen) rowCache.delete(id);
@@ -1191,7 +1202,8 @@
     ["width", "Width", "px"], ["height", "Height", "% of the page"], ["backdrop", "Dim the page", "%"],
     ["opacity", "See-through: show it at", "%"], ["animMs", "Fade in", "ms (0 = none)"],
     ["holdDelayMs", "Hold mode: show after holding", "ms"], ["leaveHideMs", "Hold mode, kept by the mouse: hide after it leaves", "ms"],
-    ["tapMaxMs", "Press mode: ignore a press longer than", "ms (0 = never)"]
+    ["tapMaxMs", "Press mode: ignore a press longer than", "ms (0 = never)"],
+    ["readyWaitMs", "First time on a page: wait for the tasks to be drawn at most", "ms (then a Loading line shows)"]
   ];
   function buildModalSettings() {
     if ($("setModalMode").options.length) return;

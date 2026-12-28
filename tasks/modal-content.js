@@ -94,6 +94,11 @@
       opacity:0;transform:scale(${STYLE.scale});transition:opacity var(--anim) ease-out,transform var(--anim) ease-out}
     #wrap.open #back{opacity:1} #wrap.open #panel{opacity:var(--op);transform:none}
     iframe{display:block;width:100%;height:100%;border:0;color-scheme:light}
+    iframe.loading{opacity:0}                    /* not visibility:hidden: Chrome stops drawing hidden frames */
+    #panel.wait{opacity:0!important}
+    #ph{position:absolute;inset:0;display:flex;align-items:flex-start;justify-content:center;padding-top:60px;
+      background:${STYLE.loading.background};color:${STYLE.loading.color};font:13px system-ui,"Segoe UI",sans-serif}
+    #ph[hidden]{display:none}
     @media (prefers-reduced-motion:reduce){#back,#panel{transition:none}}
     @media print{#wrap{display:none!important}}`;
 
@@ -143,7 +148,9 @@
     frame.allow = "clipboard-write *";
     frame.addEventListener("load", tellOpened);
     frame.src = chrome.runtime.getURL(`tasks/tasks.html?view=${VIEW}`);
-    panel.append(frame);
+    frame.className = "loading";                 // until the tasks are drawn (see painted): the Loading line, never white
+    ph = document.createElement("div"); ph.id = "ph"; ph.textContent = STYLE.loading.text;
+    panel.append(ph, frame);
   }
   const focusInside = () => !!host && document.activeElement === host;
   const overPanel = () => !!panel && panel.matches(":hover");
@@ -152,11 +159,23 @@
     frame.contentWindow.postMessage({ type: MSG.OPENED, focus: wantFocus }, extOrigin);
   }
 
+  // The Tasks page says when its tasks are on screen (MSG.PAINTED). Until then the box waits (settings.readyWaitMs at
+  // most) and then shows the Loading line, so it never shows an empty white box.
+  let ph = null, painted = false, waitTimer = 0;
+  const unwait = () => { clearTimeout(waitTimer); if (panel) panel.classList.remove("wait"); };
+  addEventListener("message", e => {
+    if (!frame || e.source !== frame.contentWindow || e.origin !== extOrigin || !e.data || e.data.type !== MSG.PAINTED) return;
+    painted = true;
+    frame.classList.remove("loading");
+    if (ph) ph.hidden = true;
+    unwait();
+  });
   function open(how) {
     if (!alive()) return;
     if (!host) build();
     if (!host.isConnected) document.documentElement.appendChild(host);
     if (!frame) makeFrame();                     // made on first use, then kept (what you typed stays)
+    if (!painted) { panel.classList.add("wait"); clearTimeout(waitTimer); waitTimer = setTimeout(unwait, settings.readyWaitMs); }
     clearTimeout(leaveTimer);
     state = how;
     wantFocus = how === "open";

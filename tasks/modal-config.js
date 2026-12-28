@@ -12,7 +12,8 @@ globalThis.TasksModal = globalThis.TasksModal || (() => {
     CLOSE: "tasksModal:close",                   // Tasks page / background -> top frame: close the pop-up
     TOGGLE: "tasksModal:toggle",                 // background (Alt+Shift+T) -> top frame: open or close it
     FRAME: "tasksModal:frame",                   // a page's sub-frame -> background -> top frame: { action } from the shortcut
-    OPENED: "tasksModal:opened"                  // top frame -> Tasks page (postMessage): { focus } the pop-up was opened
+    OPENED: "tasksModal:opened",                 // top frame -> Tasks page (postMessage): { focus } the pop-up was opened
+    PAINTED: "tasksFrame:painted"                // Tasks page -> its page (postMessage): tasks are on screen (same as TasksEdge.MSG.PAINTED)
   };
   const MODES = { toggle: "Press to open, press again to close", hold: "Show only while held" };
   const POSITIONS = { center: "Middle of the page", top: "Top middle", left: "Left side", right: "Right side" };
@@ -30,7 +31,9 @@ globalThis.TasksModal = globalThis.TasksModal || (() => {
     height: [80, 20, 100],                       // % of the page's height
     backdrop: [35, 0, 90],                       // % dimming of the page behind it (0 = none)
     opacity: [100, 30, 100],                     // % of the pop-up itself
-    animMs: [120, 0, 1000]                       // fade-in / grow time (0 = none)
+    animMs: [120, 0, 1000],                      // fade-in / grow time (0 = none)
+    readyWaitMs: [400, 0, 3000]                  // the first time on a page: wait this long at most for the tasks to be drawn
+                                                 // before showing the box (with a Loading line), so it never shows empty and white
   };
   const DEFAULTS = {
     on: true,
@@ -54,6 +57,7 @@ globalThis.TasksModal = globalThis.TasksModal || (() => {
     reshowPerSec: 5,                             // at most this often it moves back on top of a dialog the page opens after it
     radiusPx: 10, marginPx: 16, maxViewportPct: 96,
     shadow: "0 10px 40px rgba(0,0,0,.35)", backdropColor: "0,0,0", panelColor: "#fff",
+    loading: { background: "#eef2f6", color: "#5b6b7b", text: "Loading tasks…" },   // shown until the tasks are drawn
     scale: 0.97                                  // grows from this size as it opens
   };
 

@@ -7,8 +7,11 @@ globalThis.TasksEdge = globalThis.TasksEdge || (() => {
   const MSG = {
     BUSY: "tasksEdge:busy",                      // panel -> its page: { busy } don't hide now / free to hide
     HIDE: "tasksEdge:hide",                      // panel -> its page: hide at once (it was pinned)
-    IS_DOCKED: "tasksEdge:isDocked"              // page -> background: is the side panel open in my window?
+    IS_DOCKED: "tasksEdge:isDocked",             // page -> background: is the side panel open in my window?
+    PAINTED: "tasksFrame:painted"                // panel -> its page (postMessage): tasks are on screen (same as TasksModal.MSG.PAINTED)
   };
+  // shown in the panel until the tasks are drawn, so it never shows empty and white
+  const LOADING = { background: "#eef2f6", color: "#5b6b7b", text: "Loading tasks…" };
   // side panel -> page: the side panel is open for as long as this port is connected
   const DOCK_PORT = "tasksEdge:docked";
   const DEFAULTS = { on: true, side: "right", allSites: false };
@@ -29,6 +32,6 @@ globalThis.TasksEdge = globalThis.TasksEdge || (() => {
       if (area === "local" && changes[STORAGE_KEY]) cb(normalize(changes[STORAGE_KEY].newValue));
     });
   }
-  return { STORAGE_KEY, VIEW, ALL_SITES, MSG, DOCK_PORT, DEFAULTS, normalize, load, save, onChange };
+  return { STORAGE_KEY, VIEW, ALL_SITES, MSG, LOADING, DOCK_PORT, DEFAULTS, normalize, load, save, onChange };
 })();
 if (typeof module !== "undefined") module.exports = globalThis.TasksEdge;
