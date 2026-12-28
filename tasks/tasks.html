@@ -67,6 +67,27 @@
   .composer button{padding:3px 10px;cursor:pointer;background:var(--accent);color:#fff;border:0;border-radius:3px}
 
   .empty{color:var(--muted);padding:12px 2px}
+  /* Rows far off screen skip layout and painting until you scroll near them (the list stays quick with thousands of tasks). */
+  #open>li.node,#done>li.node{content-visibility:auto;contain-intrinsic-size:auto 27px}
+  .showmore{padding:8px 2px}
+  #archLine{margin-top:8px}
+  #archLine button{border:0;background:none;padding:2px 0;color:var(--muted);font-size:12px;cursor:pointer}
+  #archLine button:hover{color:var(--accent);text-decoration:underline}
+  #archDialog{border:1px solid #ccc;border-radius:6px;padding:14px;width:min(520px,92vw);box-shadow:0 8px 30px rgba(0,0,0,.25)}
+  #archDialog h3{margin:0 0 4px;font-size:15px}
+  #archSearch{width:100%;box-sizing:border-box;padding:5px 7px;font:inherit;border:1px solid #bbb;border-radius:3px;margin:6px 0}
+  #archList{max-height:55vh;overflow:auto;border:1px solid var(--line);border-radius:4px}
+  #archList li{display:flex;align-items:flex-start;gap:8px;padding:6px 8px;border-bottom:1px solid var(--line)}
+  #archList li:last-child{border-bottom:0}
+  #archList li.empty{display:block;color:var(--muted)}
+  #archList .amain{flex:1;min-width:0;white-space:pre-wrap;word-break:break-word}
+  #archList .ainfo{color:var(--muted);font-size:11px}
+  #archList .na .atitle{color:#999}
+  #archList .done .atitle{text-decoration:line-through;color:#777}
+  #archList button,#archDialog footer button{font-size:12px;padding:2px 7px;cursor:pointer;border:1px solid #ccc;background:#f6f6f6;border-radius:3px}
+  #archDialog footer{display:flex;gap:6px;margin-top:10px}
+  #archDialog footer .grow{flex:1}
+  .showmore button{font-size:12px;padding:3px 10px;cursor:pointer;border:1px solid #bbb;background:#f3f3f3;border-radius:3px}
   #doneHead{margin-top:14px;color:var(--muted);cursor:pointer;user-select:none;font-size:12px}
 
   #menu{position:fixed;z-index:10;background:#fff;border:1px solid #ccc;border-radius:4px;box-shadow:0 4px 14px rgba(0,0,0,.18);padding:4px 0;min-width:210px}
@@ -172,6 +193,7 @@
   #setModalNums .frow span.u{flex:0 0 96px;font-size:11.5px}
   #setModalKey{flex:0 0 90px!important}
   #setModalNums .frow input{flex:0 0 80px;padding:3px 6px;font:inherit;border:1px solid #bbb;border-radius:3px}
+  #setClosedShown,#setArchiveDays,#setHistoryKeep{flex:0 0 72px;padding:3px 6px;font:inherit;border:1px solid #bbb;border-radius:3px}
   #setModalNums .frow span.u{color:var(--muted)}
   #setModalMore summary{cursor:pointer;margin:8px 0;color:var(--accent)}
   body.modal{padding-top:8px}
@@ -287,9 +309,10 @@
     <div class="nextfoot"><button id="setBtn" title="Quick timer lengths, snooze buttons, reminders, priorities">Settings…</button></div>
   </div>
   <div id="lists">
-    <ul id="open"></ul>
+    <ul id="open"><li class="empty" id="loading">Loading tasks…</li></ul>
     <div id="doneHead" hidden></div>
     <ul id="done"></ul>
+    <div id="archLine" hidden><button id="archOpen" title="Closed tasks from long ago are kept here so the list stays quick. Search them, copy them or put one back.">📦 <span id="archCount"></span></button></div>
   </div>
   <div class="hint">Hover a task (or select it) for its buttons: ⏱ timer, ⧉ copy, × remove, ⋯ everything else. Right-click opens the same ⋯ menu. Drag ⋮⋮ to move a task; drop it on the middle of another task to put it inside. Shortcut to open this panel: <span id="keys">not set</span> (change it at chrome://extensions/shortcuts).</div>
   <div id="help" hidden>
@@ -337,6 +360,11 @@
     <label class="frow"><input id="setFold" type="checkbox"> Fold a task's sub-tasks away when it's marked done</label>
     <label class="frow"><input id="setParentDone" type="checkbox"> Mark a task done when all its sub-tasks are done or N/A</label>
     <label class="frow"><input id="setCopyMarks" type="checkbox"> Copy (⧉) includes [x] / [ ] / [N/A] marks</label>
+    <h4>Keeping the list quick</h4>
+    <label class="frow">Show closed tasks <input id="setClosedShown" type="number" min="5" max="5000" step="5"> at a time</label>
+    <label class="frow">Archive closed tasks after <input id="setArchiveDays" type="number" min="0" max="36500"> days (0 = never)</label>
+    <p class="hint">Archived tasks keep everything; open 📦 under Closed to search, copy or put one back. Nothing is deleted.</p>
+    <label class="frow">Keep the last <input id="setHistoryKeep" type="number" min="0" max="100000"> timer events of each task</label>
     <h4>Connected pages</h4>
     <label class="frow">Connecting a page matches <select id="setLinkMatch"><option value="exact">Only that page</option><option value="under">That page and every page under it</option></select></label>
     <label class="frow"><input id="setLinkQuery" type="checkbox"> Ignore the ?query part of addresses (…/wo?id=1 counts as …/wo?id=2)</label>
@@ -449,6 +477,13 @@
       <span class="grow"></span>
       <button id="varClose">Close</button>
     </footer>
+  </dialog>
+  <dialog id="archDialog">
+    <h3>📦 Archive</h3>
+    <p class="hint" id="archHint"></p>
+    <input id="archSearch" type="search" placeholder="Search archived tasks and their sub-tasks" autocomplete="off">
+    <ul id="archList"></ul>
+    <footer><span class="grow" id="archShown"></span><button id="archMore">Show more</button><button id="archClose">Close</button></footer>
   </dialog>
   <div id="undo" hidden><span></span><button>Undo</button></div>
   <script src="tasks-store.js"></script>

@@ -19,6 +19,14 @@
 //   history    [{at, kind, what}]
 globalThis.TaskStore = globalThis.TaskStore || (() => {
   const STORAGE_KEY = "tasks";
+  // Closed tasks from long ago live apart, so every change and every open view only handles the tasks in use.
+  // Same shape as the tasks: { schemaVersion, tasks: [node, ...] } (closed top-level tasks, newest closed first).
+  const ARCHIVE_KEY = "tasksArchive";
+  // A copy of the tasks as they were before anything was first archived or trimmed (kept, never overwritten).
+  const BACKUP_KEY = "tasksBackup";
+  // How many tasks the archive holds, kept apart so a view can say so without reading the archive: { count }.
+  const ARCHIVE_INFO_KEY = "tasksArchiveInfo";
+  const normArchiveInfo = v => ({ count: v && Number.isFinite(v.count) && v.count > 0 ? Math.floor(v.count) : 0 });
   const SCHEMA_VERSION = 1;
 
   const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
@@ -537,6 +545,55 @@ globalThis.TaskStore = globalThis.TaskStore || (() => {
   }
 
 
+  // ---- archive: closed tasks from long ago, kept apart ----
+  // When a top-level task was closed (or last brought back from the archive, keptAt), as an ISO string.
+  const closedAt = n => [n.doneAt || n.cancelledAt || "", n.keptAt || ""].sort().pop();
+  const anyTimer = n => !!(n.timer || n.children.some(anyTimer));
+  // Ids of the top-level tasks to archive: closed more than days ago, with no timer anywhere in them. days 0 = none.
+  function archivable(doc, now = new Date(), days = 30) {
+    if (!(days > 0)) return [];
+    const before = new Date(+new Date(now) - days * 864e5).toISOString();
+    return doc.tasks.filter(n => isClosed(n) && closedAt(n) && closedAt(n) < before && !anyTimer(n)).map(n => n.id);
+  }
+  // Takes those tasks out of doc (only the ones still archivable) and puts them in the archive. -> the ids moved.
+  function moveToArchive(doc, arch, ids, now = new Date(), days = 30) {
+    const ok = new Set(archivable(doc, now, days));
+    const moving = doc.tasks.filter(n => ids.includes(n.id) && ok.has(n.id));
+    if (!moving.length) return [];
+    const gone = new Set(moving.map(n => n.id));
+    doc.tasks = doc.tasks.filter(n => !gone.has(n.id));
+    arch.tasks = [...moving, ...arch.tasks.filter(n => !gone.has(n.id))]
+      .sort((a, b) => closedAt(b).localeCompare(closedAt(a)));
+    return [...gone];
+  }
+  // Puts an archived task back in the list (still closed, among the Closed ones) for another archive period.
+  function unarchive(doc, arch, id, now = new Date()) {
+    const i = arch.tasks.findIndex(n => n.id === id);
+    if (i < 0) return null;
+    const [node] = arch.tasks.splice(i, 1);
+    if (!find(doc, node.id)) { node.keptAt = new Date(now).toISOString(); doc.tasks.push(node); }
+    return node;
+  }
+  // The archive without tasks that are also in the list (a copy can be in both for a moment while it moves; the list wins).
+  function cleanArchive(doc, arch) {
+    const inList = new Set();
+    const walk = list => list.forEach(n => { inList.add(n.id); walk(n.children); });
+    walk(doc.tasks);
+    const before = arch.tasks.length;
+    arch.tasks = arch.tasks.filter(n => !inList.has(n.id));
+    return before - arch.tasks.length;
+  }
+  // Keeps only the newest keep entries of each task's timer history (nothing reads older ones). -> entries dropped.
+  function trimHistory(doc, keep = 100) {
+    let dropped = 0;
+    const walk = list => list.forEach(n => {
+      if (n.history.length > keep) { dropped += n.history.length - keep; n.history = keep > 0 ? n.history.slice(-keep) : []; }
+      walk(n.children);
+    });
+    walk(doc.tasks);
+    return dropped;
+  }
+
   // ---- storage ----
   async function load() {
     const d = await chrome.storage.local.get(STORAGE_KEY);
@@ -552,6 +609,42 @@ globalThis.TaskStore = globalThis.TaskStore || (() => {
     return result;
   }
 
+  const loadArchive = async () => normalize((await chrome.storage.local.get(ARCHIVE_KEY))[ARCHIVE_KEY]);
+  const loadArchiveInfo = async () => normArchiveInfo((await chrome.storage.local.get(ARCHIVE_INFO_KEY))[ARCHIVE_INFO_KEY]);
+  // Reads the latest archive, changes it and saves it (with its size).
+  async function mutateArchive(fn) {
+    const arch = await loadArchive();
+    const result = fn(arch);
+    await chrome.storage.local.set({ [ARCHIVE_KEY]: arch, [ARCHIVE_INFO_KEY]: { count: arch.tasks.length } });
+    return result;
+  }
+
+  // Moves closed tasks older than days into the archive and trims timer histories to keep entries.
+  // Safe order: a backup of the whole list the first time; the archive gets the tasks before the list loses them;
+  // a task reopened meanwhile stays in the list and leaves the archive again. -> { moved, trimmed }
+  async function tidy({ days = 30, keep = 100 } = {}, now = new Date()) {
+    const got = await chrome.storage.local.get([STORAGE_KEY, BACKUP_KEY]);
+    const first = normalize(got[STORAGE_KEY]);
+    const ids = archivable(first, now, days);
+    const tooLong = trimHistory(structuredClone(first), keep) > 0;
+    if (!ids.length && !tooLong) return { moved: 0, trimmed: 0 };
+    if (!got[BACKUP_KEY] && got[STORAGE_KEY]) await chrome.storage.local.set({ [BACKUP_KEY]: { at: new Date(now).toISOString(), tasks: got[STORAGE_KEY] } });
+    if (ids.length) {
+      const copies = first.tasks.filter(n => ids.includes(n.id));
+      await mutateArchive(arch => { const tmp = { tasks: [...copies] }; moveToArchive(tmp, arch, ids, now, days); });
+    }
+    let moved = [], trimmed = 0;
+    await mutate(doc => {
+      moved = ids.length ? moveToArchive(doc, { tasks: [] }, ids, now, days) : [];
+      trimmed = trimHistory(doc, keep);
+    });
+    if (moved.length !== ids.length) {                 // some were reopened while this ran: they stay in the list only
+      const doc = await load();
+      await mutateArchive(arch => cleanArchive(doc, arch));
+    }
+    return { moved: moved.length, trimmed };
+  }
+
   // Calls fn(doc) whenever the saved tasks change (in any view).
   function onChange(fn) {
     chrome.storage.onChanged.addListener((changes, area) => {
@@ -565,7 +658,8 @@ globalThis.TaskStore = globalThis.TaskStore || (() => {
     setCancelled, setCondition, answer, setPriority, setNote, outlineText, stateOf, restoreState, isClosed,
     pathTo, cleanUrl, sameUrl, urlOf, linkOf, findByUrl, setPageLink, addPageTask,
     MATCHES, DEFAULT_LINK_OPTS, matchOf, withScheme, compilePattern, linkMatches, linkRank, makeLink, sameLink, openUrlOf, defaultMatch,
-    split, load, save, mutate, onChange
+    split, load, save, mutate, onChange,
+    ARCHIVE_KEY, BACKUP_KEY, ARCHIVE_INFO_KEY, normArchiveInfo, loadArchiveInfo, closedAt, archivable, moveToArchive, unarchive, cleanArchive, trimHistory, loadArchive, mutateArchive, tidy
   };
 })();
 if (typeof module !== "undefined") module.exports = globalThis.TaskStore;

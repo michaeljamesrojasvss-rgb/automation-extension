@@ -25,7 +25,10 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
   ];
   const DEFAULT_SETTINGS = { quick: "2, 5, 10, 15, 30", snoozes: "1m, 3m, 5m, 10m", alertMode: "snooze", alertSnoozes: "5m, 10m", remind: "5", foldDone: true, parentDone: true, copyMarks: true, priorities: DEFAULT_PRIORITIES,
     // page links: how a newly connected page matches ("exact" or "under"), and whether ?query / #part count when matching
-    linkMatch: "exact", linkIgnoreQuery: false, linkIgnoreHash: true };
+    linkMatch: "exact", linkIgnoreQuery: false, linkIgnoreHash: true,
+    // keeping the list quick after years of use: closed tasks shown at a time, days before a closed task is archived
+    // (0 = never), timer history entries kept per task
+    closedShown: 50, archiveDays: 30, historyKeep: 100 };
   const iso = d => new Date(d).toISOString();
 
   // "5" (minutes), "30s", "5m", "1h 30", "1h 30m", "1.5h" -> seconds. With allowClock also "3:30 pm", "15:30",
@@ -371,6 +374,10 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
     out.linkMatch = Store ? Store.defaultMatch(out.linkMatch) : out.linkMatch === "under" ? "under" : "exact";
     out.linkIgnoreQuery = out.linkIgnoreQuery === true;
     out.linkIgnoreHash = out.linkIgnoreHash !== false;
+    const whole = (v, d, min, max) => { const x = Math.round(Number(v)); return Number.isFinite(x) ? Math.min(max, Math.max(min, x)) : d; };
+    out.closedShown = whole(out.closedShown, DEFAULT_SETTINGS.closedShown, 5, 5000);
+    out.archiveDays = whole(out.archiveDays, DEFAULT_SETTINGS.archiveDays, 0, 36500);
+    out.historyKeep = whole(out.historyKeep, DEFAULT_SETTINGS.historyKeep, 0, 100000);
     const seen = new Set();
     const levels = Array.isArray(out.priorities) ? out.priorities : DEFAULT_PRIORITIES;
     out.priorities = levels.filter(l => l && typeof l === "object" && String(l.id ?? "").trim() && String(l.name ?? "").trim())

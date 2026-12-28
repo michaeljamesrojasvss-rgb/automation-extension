@@ -14,6 +14,8 @@ importScripts("tasks/tasks-store.js", "tasks/timers.js");
   const BUTTONS = "taskAlertButtons:";           // + task id (chrome.storage.session): the actions of its alert's buttons
   const FOCUS_KEY = "tasksFocusRequest";         // asks open Tasks views to show a task
   const ICON = "tasks/timer-128.png";
+  const TIDY_KEY = "tasksTidyAt";                // when old closed tasks were last archived and histories trimmed
+  const TIDY_EVERY_MS = 60 * 60 * 1000;          // how often that runs (on the minute tick)
 
   // getURL("") + path: getURL(path) gives the one-session address made for web pages (use_dynamic_url in
   // manifest.json, for the auto-hide panel), which Chrome refuses to open in a tab.
@@ -99,8 +101,19 @@ importScripts("tasks/tasks-store.js", "tasks/timers.js");
   }
 
   chrome.alarms.onAlarm.addListener(a => {
+    if (a.name === TICK) serial(() => tidy());
     if (a.name === TICK || a.name.startsWith(ALARM)) serial(() => check());
   });
+
+  // Keeps the list quick after years of use: closed tasks older than the Settings say move to the archive
+  // (TaskStore.tidy: backup first, nothing deleted) and each task keeps only its newest timer events.
+  async function tidy(now = false) {
+    const last = (await chrome.storage.local.get(TIDY_KEY))[TIDY_KEY] || 0;
+    if (!now && Date.now() - last < TIDY_EVERY_MS) return;
+    await chrome.storage.local.set({ [TIDY_KEY]: Date.now() });
+    const s = await TaskTimers.loadSettings();
+    await TaskStore.tidy({ days: s.archiveDays, keep: s.historyKeep });
+  }
 
   // The window with the snooze lengths, where the alerts show (Windows notifications: the bottom right corner of the browser).
   async function pickSnooze(id) {
@@ -158,10 +171,11 @@ importScripts("tasks/tasks-store.js", "tasks/timers.js");
   let soon = 0;
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local" || !(changes[TaskStore.STORAGE_KEY] || changes[TaskTimers.SETTINGS_KEY])) return;
+    if (changes[TaskTimers.SETTINGS_KEY]) serial(() => tidy(true));    // e.g. fewer days: archive now
     clearTimeout(soon);
     soon = setTimeout(() => serial(reschedule), 300);
   });
-  chrome.runtime.onStartup.addListener(() => serial(reschedule));
-  chrome.runtime.onInstalled.addListener(() => serial(reschedule));
+  chrome.runtime.onStartup.addListener(() => { serial(() => tidy(true)); serial(reschedule); });
+  chrome.runtime.onInstalled.addListener(() => { serial(() => tidy(true)); serial(reschedule); });
   serial(reschedule);
 })();

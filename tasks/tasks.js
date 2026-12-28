@@ -203,17 +203,17 @@
     if (n.cancelled) {
       const b = el("button", "nabox", "⊘");
       b.tabIndex = -1; b.title = "N/A (not needed). Click to open it again (Shift+Space)";
-      b.onclick = () => toggleNA(n);
+      b.onclick = () => toggleNA(live(n));
       return b;
     }
     if (n.condition && !n.answer) {
       const wrap = el("span", "condbtns");
       const yes = el("button", "cyes", "✓ Yes");
       yes.tabIndex = -1; yes.title = "Yes, this applies: show its steps (Space)";
-      yes.onclick = () => act(n, d => TaskStore.answer(d, n.id, "yes"));
+      yes.onclick = () => act(live(n), d => TaskStore.answer(d, n.id, "yes"));
       const no = el("button", "cno", "N/A");
       no.tabIndex = -1; no.title = "Doesn't apply: mark it and its steps N/A (Shift+Space)";
-      no.onclick = () => toggleNA(n);
+      no.onclick = () => toggleNA(live(n));
       wrap.append(yes, no);
       return wrap;
     }
@@ -222,7 +222,7 @@
     cb.title = n.done ? "Mark as not done" : TaskTimers.isRepeating(n)
       ? `Done for this round: the task stays open and its timer starts again (repeats ${TaskTimers.repeatLabel(n)})`
       : "Mark as done";
-    cb.onchange = () => act(n, d => TaskTimers.setDone(d, n.id, cb.checked, new Date(), settings.foldDone, settings.parentDone));
+    cb.onchange = () => act(live(n), d => TaskTimers.setDone(d, n.id, cb.checked, new Date(), settings.foldDone, settings.parentDone));
     return cb;
   }
 
@@ -233,7 +233,7 @@
       if (n.answer) {
         const t = el("button", "tag yes", "Yes ↺");
         t.tabIndex = -1; t.title = "Answered Yes. Click to undo the answer";
-        t.onclick = () => act(n, d => TaskStore.answer(d, n.id, ""));
+        t.onclick = () => act(live(n), d => TaskStore.answer(d, n.id, ""));
         out.push(t);
       } else out.push(Object.assign(el("span", "tag cond", "if"), { title: "A condition: answer Yes or N/A" }));
     }
@@ -244,7 +244,7 @@
       t.title = `Recurring: repeats ${TaskTimers.repeatLabel(n)}. Ticking it starts the timer again.` +
         (n.lastRoundAt ? `\nLast done at ${new Date(n.lastRoundAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.` : "") +
         "\nClick for timer options (stop repeating, done for good)";
-      t.onclick = () => { const r = t.getBoundingClientRect(); showTimerMenu(r.left, r.bottom + 2, n); };
+      t.onclick = () => { const r = t.getBoundingClientRect(); showTimerMenu(r.left, r.bottom + 2, live(n)); };
       out.push(t);
     }
     return out;
@@ -260,8 +260,72 @@
       () => save(d => { TaskTimers.undoParents(d, r.parents); return TaskStore.restoreState(d, n.id, before); }));
   }
 
+  // ---- drawing only what changed ----
+  // Every change used to rebuild every row, and the browser then laid out thousands of rows again (the lag, and the
+  // white screen at start). Now each task's row is kept with a signature of everything it shows; a redraw rebuilds
+  // only the rows whose signature changed and leaves the others where they are in the page (see syncList).
+  const rowCache = new Map();                    // task id -> { sig, li, row, ul, gen }
+  let drawGen = 0, cacheEpoch = "", varsSig = "";
+  let byId = new Map();                          // task id -> the node in the copy drawn
+  const live = n => byId.get(n.id) || n;         // the newest copy of a task (rows are kept across redraws)
+  function indexDoc() {
+    byId = new Map();
+    const walk = list => { for (const n of list) { byId.set(n.id, n); walk(n.children); } };
+    walk(doc.tasks);
+  }
+  // Everything a row shows, as text: its own fields, its sub-task counts, and the variable values when its title uses them.
+  function rowSig(n, underNA) {
+    const { children, history, ...own } = n;
+    const c = TaskStore.childCount(n);
+    return JSON.stringify(own) + "|" + children.length + "|" + c.done + "," + c.na + "," + c.total + "|" + (underNA ? 1 : 0) +
+      (PageVars.hasTokens(n.title) ? "|" + varsSig : "");
+  }
+  // Makes parent's children exactly want, in order, moving only what has to move (unchanged rows are never touched).
+  function syncList(parent, want) {
+    const keep = new Set(want);
+    for (let c = parent.firstChild; c;) { const next = c.nextSibling; if (!keep.has(c)) c.remove(); c = next; }
+    let cur = parent.firstChild;
+    for (const w of want) {
+      if (cur === w) { cur = cur.nextSibling; continue; }
+      parent.insertBefore(w, cur);
+    }
+    while (cur) { const next = cur.nextSibling; cur.remove(); cur = next; }
+  }
+  // A task's sub-tasks (and the new-task box among them) as list items.
+  function itemsOf(list, underNA = false) {
+    const out = [];
+    for (const n of list) {
+      out.push(nodeEl(n, underNA));
+      if (composer && composer.mode === "after" && composer.anchorId === n.id) out.push(composerEl());
+    }
+    return out;
+  }
+
   function nodeEl(n, underNA = false) {
-    const li = el("li", "node" + (n.done ? " done" : "") + (n.cancelled ? " na" : "") + (n.note ? " note" : "") + (underNA ? " under-na" : ""));
+    const sig = rowSig(n, underNA);
+    let e = rowCache.get(n.id);
+    if (!e || e.sig !== sig) {
+      const li = e ? e.li : el("li");
+      li.className = "node" + (n.done ? " done" : "") + (n.cancelled ? " na" : "") + (n.note ? " note" : "") + (underNA ? " under-na" : "");
+      const row = rowEl(n);
+      if (e) li.replaceChild(row, e.row); else li.append(row);
+      e = { sig, li, row, ul: e ? e.ul : null };
+      rowCache.set(n.id, e);
+    }
+    e.gen = drawGen;
+    const showKids = n.children.length && !n.collapsed;
+    const composeHere = composer && composer.mode === "child" && composer.anchorId === n.id;
+    if (showKids || composeHere) {
+      if (!e.ul) { e.ul = el("ul", "kids"); e.li.append(e.ul); }
+      const want = showKids ? itemsOf(n.children, underNA || n.cancelled) : [];
+      if (composeHere) want.push(composerEl());
+      syncList(e.ul, want);
+    } else if (e.ul) { e.ul.remove(); e.ul = null; }
+    return e.li;
+  }
+
+  // One task's row (not its sub-tasks). Its buttons look the task up again when used, so a kept row acts on the newest copy.
+  function rowEl(n) {
     const row = el("div", "row");
     row.dataset.id = n.id;
     row.tabIndex = 0;
@@ -270,17 +334,17 @@
     const handle = el("span", "handle", "⋮⋮");
     handle.title = "Drag to move. Drop on the middle of a task to put it inside.";
     handle.draggable = true;
-    handle.ondragstart = e => startDrag(e, n, row);
+    handle.ondragstart = e => startDrag(e, live(n), row);
     handle.ondragend = endDrag;
 
     const kids = n.children.length;
     const tog = el("button", "tog", kids ? (n.collapsed ? "▸" : "▾") : "");
     tog.tabIndex = -1;
-    if (kids) { tog.title = n.collapsed ? "Show sub-tasks" : "Hide sub-tasks"; tog.onclick = () => toggleCollapsed(n); }
+    if (kids) { tog.title = n.collapsed ? "Show sub-tasks" : "Hide sub-tasks"; tog.onclick = () => toggleCollapsed(live(n)); }
     else tog.disabled = true;
 
     const title = titleInto(el("span", "title"), n.title);
-    title.ondblclick = () => startEdit(n, title);
+    title.ondblclick = () => startEdit(live(n), title);
 
     const parts = [handle, tog, stateControl(n), title, ...tags(n), ...timerChip(n)];
     const lk = TaskStore.linkOf(n);
@@ -300,17 +364,17 @@
     // to be its own button (focus, N/A, add sub-task) is in the ⋯ menu, the same menu as a right-click.
     const tim = el("button", "act tim", "⏱");
     tim.tabIndex = -1; tim.title = "Timer: start one, plan one, or stop it";
-    tim.onclick = () => { const r = tim.getBoundingClientRect(); showTimerMenu(r.left, r.bottom + 2, n); };
+    tim.onclick = () => { const r = tim.getBoundingClientRect(); showTimerMenu(r.left, r.bottom + 2, live(n)); };
     if (n.note) tim.hidden = true;
     const copy = el("button", "act copy", "⧉");
     copy.tabIndex = -1; copy.title = "Copy this and everything under it (Ctrl+C)";
-    copy.onclick = () => copyItem(n);
+    copy.onclick = () => copyItem(live(n));
     const del = el("button", "act del", "×");
     del.tabIndex = -1; del.title = "Remove task (Delete)";
     del.onclick = () => remove(n.id);
     const more = el("button", "act more", "⋯");
     more.tabIndex = -1; more.title = "More: focus, add sub-task, N/A, priority, move… (same as right-click)";
-    more.onclick = () => { row.focus(); const r = more.getBoundingClientRect(); showMenu(r.right - 210, r.bottom + 2, n); };
+    more.onclick = () => { row.focus(); const r = more.getBoundingClientRect(); showMenu(r.right - 210, r.bottom + 2, live(n)); };
     const acts = el("span", "acts");
     acts.append(tim, copy, del);
     const slot = el("span", "moreslot");               // a small fixed slot at the row's end, always there
@@ -320,22 +384,12 @@
     row.onmouseenter = () => placeActs(row);
     row.addEventListener("focusin", () => placeActs(row));
     row.onfocus = () => { focusId = n.id; };
-    row.onkeydown = e => rowKey(e, n);
-    row.oncontextmenu = e => { e.preventDefault(); row.focus(); showMenu(e.clientX, e.clientY, n); };
-    row.ondragover = e => dragOver(e, n, row);
+    row.onkeydown = e => rowKey(e, live(n));
+    row.oncontextmenu = e => { e.preventDefault(); row.focus(); showMenu(e.clientX, e.clientY, live(n)); };
+    row.ondragover = e => dragOver(e, live(n), row);
     row.ondragleave = () => row.classList.remove("drop-before", "drop-after", "drop-inside");
-    row.ondrop = e => drop(e, n, row);
-    li.append(row);
-
-    const showKids = kids && !n.collapsed;
-    const composeHere = composer && composer.mode === "child" && composer.anchorId === n.id;
-    if (showKids || composeHere) {
-      const ul = el("ul", "kids");
-      if (showKids) n.children.forEach(k => appendNode(ul, k, underNA || n.cancelled));
-      if (composeHere) ul.append(composerEl());
-      li.append(ul);
-    }
-    return li;
+    row.ondrop = e => drop(e, live(n), row);
+    return row;
   }
 
   // The floating hover buttons (⏱ ⧉ ×) take no room, so hovering never changes a row's size or
@@ -368,10 +422,6 @@
   // Rows whose buttons show right now (under the mouse, or selected).
   const placeShown = () => document.querySelectorAll("#lists .row:hover, #lists .row:focus-within").forEach(placeActs);
 
-  function appendNode(ul, n, underNA = false) {
-    ul.append(nodeEl(n, underNA));
-    if (composer && composer.mode === "after" && composer.anchorId === n.id) ul.append(composerEl());
-  }
 
   function drawTabs() {
     const items = TaskTimers.list(doc), hot = items.filter(i => i.state !== "running").length;
@@ -419,9 +469,30 @@
     head.hidden = false;
   }
 
+  // Closed tasks are shown a page at a time (Settings: how many), newest first; "Show more" adds the next page.
+  let closedLimit = 0;
+  const closedPage = () => Math.max(1, parseInt(settings.closedShown, 10) || TaskTimers.DEFAULT_SETTINGS.closedShown);
+  // Opening: the first tasks are drawn at once, the rest a few at a time in the next frames (with thousands of open
+  // tasks, drawing them all before showing anything left the panel white for a second).
+  const FIRST_PAINT = { tasks: 40, grow: 4 };    // top-level tasks in the first frame; each next frame draws this many times more
+  let openLimit = FIRST_PAINT.tasks;
+  function growOpen() {
+    requestAnimationFrame(() => setTimeout(() => {
+      openLimit = openLimit * FIRST_PAINT.grow;
+      if (!editingId) redraw(); else growOpen();
+    }, 0));
+  }
+  // A view nobody can see (a tab in the background, a hidden pop-up) redraws only once it is seen again.
+  let hiddenDoc = null;
+  const unseen = () => document.visibilityState === "hidden";
+  document.addEventListener("visibilitychange", () => { if (!unseen() && hiddenDoc) { const d = hiddenDoc; hiddenDoc = null; render(d); } });
+
   function render(d) {
     if (editingId) { pendingDoc = d; return; }
+    if (unseen() && d !== doc) { hiddenDoc = d; doc = d; indexDoc(); return; }
+    hiddenDoc = null;
     doc = d;
+    indexDoc();
     reconcile();
     if (composer && !TaskStore.find(doc, composer.anchorId)) composer = null;
     // keep what is typed in the new-task box and where the keyboard was
@@ -455,24 +526,49 @@
     $("newTitle").placeholder = node ? `Add a sub-task to "${node.title}"` : pageEmpty ? "Or type a name for this page's task and press Enter" : "Add a task and press Enter";
 
     const ulOpen = $("open"), ulDone = $("done");
-    ulOpen.replaceChildren(); ulDone.replaceChildren();
+    // what every row depends on besides its task: when it changes, every row is drawn again
+    const epoch = JSON.stringify(settings);
+    if (epoch !== cacheEpoch) { cacheEpoch = epoch; rowCache.clear(); }
+    // values count as current only for a while after they were confirmed, and times like "seen 5 min ago" move on
+    const confirmLive = !!vconfirm.at && Date.now() - vconfirm.at <= PageVars.normRead(pvars.read).liveForSec * 1000;
+    varsSig = JSON.stringify([pvars, vconfirm, confirmLive, Math.floor(Date.now() / 60000)]);
+    drawGen++;
+    let wantOpen = [], wantDone = [];
     if (node) {
       // focused: its sub-tasks in their own order, done ones in place
       const underNA = TaskStore.pathTo(doc, node.id).some(p => p.cancelled);
-      node.children.forEach(n => appendNode(ulOpen, n, underNA));
-      if (!node.children.length && !composer) ulOpen.append(el("li", "empty", "No sub-tasks yet."));
+      wantOpen = itemsOf(node.children, underNA);
+      if (!node.children.length && !composer) wantOpen.push(el("li", "empty", "No sub-tasks yet."));
       $("doneHead").hidden = ulDone.hidden = true;
     } else if (pageEmpty) {
       $("doneHead").hidden = ulDone.hidden = true;
     } else {
       const { open, done } = TaskStore.split(doc);
-      open.forEach(n => appendNode(ulOpen, n));
-      if (!open.length) ulOpen.append(el("li", "empty", done.length ? "All done." : "No tasks yet."));
+      const partial = openLimit < open.length;
+      wantOpen = itemsOf(partial ? open.slice(0, openLimit) : open);
+      if (partial) growOpen(); else openLimit = Infinity;
+      if (!open.length) wantOpen.push(el("li", "empty", done.length ? "All done." : "No tasks yet."));
       $("doneHead").hidden = !done.length;
       $("doneHead").textContent = `${showDone ? "▾" : "▸"} Closed - done or N/A (${done.length})`;
       ulDone.hidden = !showDone;
-      done.forEach(n => appendNode(ulDone, n));
+      if (showDone && !partial) {                // a hidden list isn't drawn at all (nor before the open ones are all there)
+        closedLimit = Math.max(closedLimit, closedPage());
+        wantDone = itemsOf(done.slice(0, closedLimit));
+        const left = done.length - closedLimit;
+        if (left > 0) {
+          const more = el("li", "showmore");
+          const b = el("button", "", `Show ${Math.min(left, closedPage())} more (${left} not shown)`);
+          b.title = "Closed tasks are shown a page at a time so the list stays quick. Change how many in ⚙ Settings.";
+          b.onclick = () => { closedLimit += closedPage(); redraw(); };
+          more.append(b);
+          wantDone.push(more);
+        }
+      }
     }
+    syncList(ulOpen, wantOpen);
+    syncList(ulDone, wantDone);
+    drawArchLine(!node && !pageEmpty && (showDone || !TaskStore.split(doc).done.length));
+    for (const [id, e] of rowCache) if (e.gen !== drawGen) rowCache.delete(id);
 
     const box = document.querySelector(".composer textarea");
     if (box) { box.value = typed; autoGrow(box); if (boxFocused || composer.focus) { box.focus(); composer.focus = false; } }
@@ -823,7 +919,7 @@
       const b = el("button", "tchip");
       b.tabIndex = -1; b.dataset.due = t.dueAt;
       b.title = `Timer: due at ${new Date(t.dueAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}. Click for timer options`;
-      b.onclick = () => { const r = b.getBoundingClientRect(); showTimerMenu(r.left, r.bottom + 2, n); };
+      b.onclick = () => { const r = b.getBoundingClientRect(); showTimerMenu(r.left, r.bottom + 2, live(n)); };
       return [b];
     }
     if (t && t.state === "ask" && !TaskStore.isClosed(n)) {
@@ -837,7 +933,7 @@
       if (!a) return [];
       const b = el("button", "tchip plan", "⏲ " + (a.ask ? "ask" : TaskTimers.durLabel(a.seconds)));
       b.tabIndex = -1; b.title = "Planned timer: " + TaskTimers.planLabel(a) + ". Click to change it";
-      b.onclick = () => openPlan(n);
+      b.onclick = () => openPlan(live(n));
       return [b];
     }
     return [];
@@ -967,6 +1063,11 @@
     const path = TaskStore.pathTo(doc, id);
     if (!path.length) return;
     goPending = null;
+    if (path.length === 1 && TaskStore.isClosed(path[0])) {      // a closed task that may be past the shown page
+      showDone = true;
+      const at = TaskStore.split(doc).done.indexOf(path[0]);
+      if (at >= closedLimit) closedLimit = Math.ceil((at + 1) / closedPage()) * closedPage();
+    }
     const parent = path.length > 1 ? path[path.length - 2].id : "";
     mode = pageNodeId && TaskStore.isInside(doc, pageNodeId, id) && id !== pageNodeId ? "page" : "all";
     if (mode === "all") pageZoom = pageNodeId;
@@ -1046,6 +1147,9 @@
     $("setLinkMatch").value = settings.linkMatch;
     $("setLinkQuery").checked = settings.linkIgnoreQuery;
     $("setLinkHash").checked = !settings.linkIgnoreHash;
+    $("setClosedShown").value = settings.closedShown;
+    $("setArchiveDays").value = settings.archiveDays;
+    $("setHistoryKeep").value = settings.historyKeep;
     editLevels = settings.priorities.map(l => Object.assign({}, l));
     drawLevels();
     $("setQuick").value = settings.quick;
@@ -1171,6 +1275,12 @@
     if (alertMode === "snooze" && !alertOk) { alert("Alert snoozes: type two different lengths, like 5m, 10m."); return; }
     const alertSnoozes = alertOk ? $("setAlertSnoozes").value : settings.alertSnoozes;
     if (!/^\d+(\.\d+)?$/.test(remind)) { alert("Remind again: type a number of minutes (0 = alert only once)."); return; }
+    const nums = {};
+    for (const [key, id, what] of [["closedShown", "setClosedShown", "Show closed tasks"], ["archiveDays", "setArchiveDays", "Archive after"], ["historyKeep", "setHistoryKeep", "Keep timer events"]]) {
+      const v = $(id).value.trim(), lo = +$(id).min, hi = +$(id).max;
+      if (!/^\d+$/.test(v) || +v < lo || +v > hi) { alert(`${what}: type a whole number from ${lo} to ${hi}.`); return; }
+      nums[key] = +v;
+    }
     const modalNew = readModalSettings();
     if (!modalNew) return;
     const wantAll = $("setEdgeAll").checked || modalNew.allSites;
@@ -1187,7 +1297,7 @@
     const alertPos = $("setAlertPos").value, alertNow = await AlertConfig.load();
     await AlertConfig.save(alertPos === "system" ? Object.assign(alertNow, { style: "system" }) : Object.assign(alertNow, { style: "window", position: alertPos }));
     await TaskTimers.saveSettings({ quick, snoozes, alertMode, alertSnoozes, remind, foldDone: $("setFold").checked, parentDone: $("setParentDone").checked, copyMarks: $("setCopyMarks").checked,
-      linkMatch: $("setLinkMatch").value, linkIgnoreQuery: $("setLinkQuery").checked, linkIgnoreHash: !$("setLinkHash").checked, priorities: editLevels.map(l => ({ id: l.id, name: l.name.trim(), color: l.color })) });
+      linkMatch: $("setLinkMatch").value, linkIgnoreQuery: $("setLinkQuery").checked, linkIgnoreHash: !$("setLinkHash").checked, ...nums, priorities: editLevels.map(l => ({ id: l.id, name: l.name.trim(), color: l.color })) });
   }
 
   async function applyTemplate(tpl, parentId = "") {
@@ -1861,6 +1971,7 @@
     let tasks = 0, steps = 0;
     await save(d => { tasks = PageVars.renameInTree(d.tasks, r.old, r.name); });
     await TaskTemplates.mutate(d => { steps = PageVars.renameInTree(d.templates, r.old, r.name); });
+    if (archInfo.count) await TaskStore.mutateArchive(a => { tasks += PageVars.renameInTree(a.tasks, r.old, r.name); });
     toast(`Renamed to {{${r.name}}}` + (tasks || steps ? `; updated ${tasks} task${tasks === 1 ? "" : "s"}` + (steps ? ` and ${steps} template step${steps === 1 ? "" : "s"}` : "") : ""));
   }
   async function deleteVar(v) {
@@ -1872,15 +1983,84 @@
   $("varClose").onclick = () => $("varDialog").close();
   $("varRefresh").onclick = async () => { await readVars(); toast("Read the open tabs again."); };
 
+  // ---------------- archive: closed tasks from long ago ----------------
+  // Only its size is known up front (a small key); the tasks themselves are read when you open it.
+  let archInfo = { count: 0 };
+  let arch = null, archLimit = 0;
+  const ARCH_PAGE = 100;                         // archived tasks listed at a time in the dialog
+  function drawArchLine(show) {
+    $("archLine").hidden = !show || !archInfo.count;
+    const days = settings.archiveDays;
+    $("archCount").textContent = `${archInfo.count} archived` + (days ? ` (closed more than ${days} day${days === 1 ? "" : "s"} ago)` : "");
+  }
+  const flat = n => [n.title, ...n.children.map(flat)].join("\n").toLowerCase();
+  function drawArchive() {
+    const ul = $("archList"), q = $("archSearch").value.trim().toLowerCase();
+    ul.replaceChildren();
+    if (!arch) { ul.append(el("li", "empty", "Reading the archive…")); return; }
+    const hits = q ? arch.tasks.filter(n => flat(n).includes(q)) : arch.tasks;
+    for (const n of hits.slice(0, archLimit)) {
+      const li = el("li", n.cancelled ? "na" : "done"), main = el("div", "amain");
+      main.append(titleInto(el("div", "atitle"), n.title));
+      const when = TaskStore.closedAt(n), under = TaskStore.countUnder(n);
+      main.append(el("div", "ainfo", (n.cancelled ? "N/A" : "Done") + (when ? " " + new Date(when).toLocaleDateString() : "") + (under ? ` · ${under} sub-task${under > 1 ? "s" : ""}` : "")));
+      const copyB = el("button", "", "Copy");
+      copyB.title = "Copy it and everything under it";
+      copyB.onclick = async () => {
+        const text = TaskStore.outlineText(n, settings.copyMarks);
+        await navigator.clipboard.writeText(text).catch(() => copyOldWay(text));
+        toast(`Copied "${short(n.title.split("\n")[0])}"`);
+      };
+      const back = el("button", "", "Put back");
+      back.title = "Back into the Closed list (open it again from there)";
+      back.onclick = async () => {
+        let node = null;
+        await TaskStore.mutateArchive(a => { node = TaskStore.unarchive({ tasks: [] }, a, n.id); });
+        if (node) await save(d => { if (!TaskStore.find(d, node.id)) d.tasks.push(node); });
+        arch = await TaskStore.loadArchive();
+        drawArchive();
+        if (node) toast(`Put "${short(node.title.split("\n")[0])}" back in Closed`);
+      };
+      li.append(main, copyB, back);
+      ul.append(li);
+    }
+    if (!hits.length) ul.append(el("li", "empty", q ? "Nothing archived matches." : "The archive is empty."));
+    $("archShown").textContent = hits.length ? `${Math.min(archLimit, hits.length)} of ${hits.length}` : "";
+    $("archMore").hidden = hits.length <= archLimit;
+  }
+  async function openArchive() {
+    arch = null; archLimit = ARCH_PAGE;
+    $("archSearch").value = "";
+    $("archHint").textContent = settings.archiveDays
+      ? `Closed tasks move here ${settings.archiveDays} day${settings.archiveDays === 1 ? "" : "s"} after they were closed, so the list stays quick. Nothing is deleted. Change it in ⚙ Settings.`
+      : "Archiving is off in ⚙ Settings; these were archived before.";
+    drawArchive();
+    $("archDialog").showModal();
+    const a = await TaskStore.loadArchive();
+    TaskStore.cleanArchive(doc, a);
+    arch = a;
+    drawArchive();
+    $("archSearch").focus();
+  }
+  $("archOpen").onclick = openArchive;
+  $("archClose").onclick = () => $("archDialog").close();
+  $("archMore").onclick = () => { archLimit += ARCH_PAGE; drawArchive(); };
+  $("archSearch").oninput = () => { archLimit = ARCH_PAGE; drawArchive(); };
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local" || !changes[TaskStore.ARCHIVE_INFO_KEY]) return;
+    archInfo = TaskStore.normArchiveInfo(changes[TaskStore.ARCHIVE_INFO_KEY].newValue);
+    redraw();
+  });
+
   TaskStore.onChange(render);
   (async () => {
-    pvars = await PageVars.load();
+    // everything the first drawing needs, read at once (one after another, the reads added up before anything showed)
+    const [pv, vc, st, d, tasks, ai] = await Promise.all([PageVars.load(), PageVars.loadConfirm(), TaskTimers.loadSettings(),
+      chrome.storage.local.get("tasksShowDone"), TaskStore.load(), TaskStore.loadArchiveInfo()]);
+    pvars = pv; vconfirm = vc; settings = st; archInfo = ai;
     startPolling();
-    vconfirm = await PageVars.loadConfirm();
-    settings = await TaskTimers.loadSettings();
-    const d = await chrome.storage.local.get("tasksShowDone");
     if (d.tasksShowDone === false) showDone = false;
-    render(await TaskStore.load());
+    render(tasks);
     edge = await TasksEdge.load();
     modal = await TasksModal.load();
     drawDockBtn();
