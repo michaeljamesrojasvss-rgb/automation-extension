@@ -474,13 +474,26 @@
   const closedPage = () => Math.max(1, parseInt(settings.closedShown, 10) || TaskTimers.DEFAULT_SETTINGS.closedShown);
   // Opening: the first tasks are drawn at once, the rest a few at a time in the next frames (with thousands of open
   // tasks, drawing them all before showing anything left the panel white for a second).
-  const FIRST_PAINT = { tasks: 40, grow: 4 };    // top-level tasks in the first frame; each next frame draws this many times more
+  // tasks: top-level tasks in the first frame; grow: each next frame draws this many times more;
+  // snapTasks / snapSaveMs: the first screen kept for the next opening (see first-paint.js), and how soon after a change
+  const FIRST_PAINT = { tasks: 40, grow: 4, snapKey: globalThis.TASKS_SNAP_KEY || "tasksFirstPaint", snapTasks: 30, snapSaveMs: 1000 };
   let openLimit = FIRST_PAINT.tasks;
   function growOpen() {
     requestAnimationFrame(() => setTimeout(() => {
       openLimit = openLimit * FIRST_PAINT.grow;
       if (!editingId) redraw(); else growOpen();
     }, 0));
+  }
+  // Keeps the first screen of All (as drawn) in this browser's local copy, so the next opening shows it at once.
+  let snapTimer = 0, snapLast = "";
+  function saveSnap() {
+    clearTimeout(snapTimer);
+    snapTimer = setTimeout(() => {
+      const html = [...$("open").children].slice(0, FIRST_PAINT.snapTasks).map(e => e.outerHTML).join("");
+      if (html === snapLast) return;
+      snapLast = html;
+      try { localStorage.setItem(FIRST_PAINT.snapKey, JSON.stringify({ v: 1, html })); } catch { /* full or off: next opening just waits */ }
+    }, FIRST_PAINT.snapSaveMs);
   }
   // A view nobody can see (a tab in the background, a hidden pop-up) redraws only once it is seen again.
   let hiddenDoc = null;
@@ -567,6 +580,8 @@
     }
     syncList(ulOpen, wantOpen);
     syncList(ulDone, wantDone);
+    ulOpen.classList.remove("snap");
+    if (mode === "all" && !node && openLimit === Infinity && !editingId) saveSnap();
     drawArchLine(!node && !pageEmpty && (showDone || !TaskStore.split(doc).done.length));
     for (const [id, e] of rowCache) if (e.gen !== drawGen) rowCache.delete(id);
 

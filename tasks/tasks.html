@@ -70,6 +70,7 @@
   /* Rows far off screen skip layout and painting until you scroll near them (the list stays quick with thousands of tasks). */
   #open>li.node,#done>li.node{content-visibility:auto;contain-intrinsic-size:auto 27px}
   .showmore{padding:8px 2px}
+  #open.snap{pointer-events:none}                 /* the last first screen, shown while opening (first-paint.js) */
   #archLine{margin-top:8px}
   #archLine button{border:0;background:none;padding:2px 0;color:var(--muted);font-size:12px;cursor:pointer}
   #archLine button:hover{color:var(--accent);text-decoration:underline}
@@ -314,6 +315,7 @@
     <ul id="done"></ul>
     <div id="archLine" hidden><button id="archOpen" title="Closed tasks from long ago are kept here so the list stays quick. Search them, copy them or put one back.">📦 <span id="archCount"></span></button></div>
   </div>
+  <script src="first-paint.js"></script>
   <div class="hint">Hover a task (or select it) for its buttons: ⏱ timer, ⧉ copy, × remove, ⋯ everything else. Right-click opens the same ⋯ menu. Drag ⋮⋮ to move a task; drop it on the middle of another task to put it inside. Shortcut to open this panel: <span id="keys">not set</span> (change it at chrome://extensions/shortcuts).</div>
   <div id="help" hidden>
     <b>Auto-hide:</b> on web pages, rest the mouse on the <b>Tasks</b> tab at the edge to slide this out; it hides when you move away, but not while you're typing. <b>📌 Pin</b> keeps it open in the side panel, <b>Unpin</b> goes back. Side and sites are in ⚙ Settings.<br>
