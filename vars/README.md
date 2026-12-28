@@ -43,15 +43,29 @@ No page needed; these are always there and can't be used as names for page varia
 - The default zone (US Eastern) and the three default formats are under Tasks > {{ }} > Formats and time zone.
 - The task shows the time now (it moves on each minute); ⧉ copies the time you copy.
 
+## Never an old value (v4.28)
+Pages like Salesforce open another record without loading a page, and keep the earlier records on the page, hidden.
+So a value is only shown as current (blue) and only copied when all of this holds:
+- it was read from **the tab you're working in** (the front web tab of the window you used last), not another tab;
+- it was read from **what is shown** on the page (hidden earlier records are skipped);
+- the page had **stopped changing** for a moment (or two reads in a row agreed), on the same address from start to end;
+- the read was **in the last few seconds**; a new address, another tab or another window clears it at once;
+- for ⧉ Copy: the read was made **after you clicked** Copy.
+Otherwise the task shows `{{name}}` in yellow (hover says why) and Copy leaves it as written. The page also reports
+changes itself (a new address, or the value changing in place), so the read follows the page.
+All of it is in Tasks > {{ }} > Reading the page (defaults in `READ_DEFAULTS` in vars-core.js).
+Checks: `node --test vars/test/*.test.js` (incl. vars-background.test.js: other tabs, reads that finish after the record
+changed, fast switches) and `tasks/test/ui/vars-spa.check.js` in real Chrome (a Salesforce-like page).
+
 ## How it finds the value again
 - Saved: the page's site and path, one CSS path per document / shadow root (stable ids and attributes first, then
   `tag:nth-of-type` steps), and the caption next to the element (the text before it, its label, or its table column).
-- Read from open tabs on the same site only: the tab you're on first, then tabs showing the same kind of page
-  (numbers in the address don't count, so every WO page is the same kind), then other tabs, most recently used first.
+- Read from the tab you're working in only (Settings can allow any open tab on the same site: then the tab you're on
+  first, then tabs showing the same kind of page, then other tabs, most recently used first).
   On another kind of page the caption must match too, so a wrong element isn't read.
 - If the CSS path stops working (the page layout moved), the caption alone finds it.
-- When: while Tasks is open and a task uses a variable (every 10 s), when a tab on that site loads or comes to the
-  front, and just before copying.
+- When: while Tasks is open and a task uses a variable (every few seconds, a setting), when the page you're on changes,
+  when you switch tabs or windows, and just before copying.
 - Permissions: the work sites are already allowed. Elsewhere Chrome asks once when you save there; without it the
   variable keeps its last value.
 

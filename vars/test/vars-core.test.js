@@ -5,7 +5,9 @@ const P = require("../vars-core.js");
 
 const pick = (o = {}) => Object.assign({ name: "WO number", url: "https://www.servicechannel.com/sc/wo/workorders/12345?x=1#top", title: "WO 12345",
   chain: ["html > body > div:nth-of-type(2) > span"], label: "WO #", labelHow: "prev", strong: false, tag: "span", value: "  12345 \n" }, o);
-const storeWith = (...picks) => { const s = P.normalize(); picks.forEach(p => P.put(s, pick(p))); return s; };
+// as if a read of the working tab just confirmed every variable whose live flag is set
+const confirmLive = (s, at = Date.now()) => { s.confirm = { at, ids: Object.fromEntries(s.vars.filter(v => v.live && v.value).map(v => [v.id, v.value])) }; return s; };
+const storeWith = (...picks) => { const s = P.normalize(); picks.forEach(p => P.put(s, pick(p))); return confirmLive(s); };
 
 test("names: {{X}} in any spacing, once each, in order; bad names are ignored", () => {
   assert.deepEqual(P.names("This is {{X}} and {{ wo  number }}, again {{x}}; not {{}} or {{a{b}}"), ["X", "wo number"]);
@@ -35,17 +37,23 @@ test("normalize drops broken and duplicate entries and keeps what matters", () =
   const s = P.normalize({ vars: [{ name: "A", chain: ["x"], value: "1" }, { name: "a", value: "2" }, null, { name: "" }, { name: "B/C" }] });
   assert.equal(s.vars.length, 1);
   assert.equal(s.vars[0].value, "1");
-  assert.deepEqual(P.normalize(undefined), { vars: [], clock: P.CLOCK_DEFAULTS });
+  assert.deepEqual(P.normalize(undefined), { vars: [], clock: P.CLOCK_DEFAULTS, read: P.READ_DEFAULTS });
 });
 
 test("fill: live values, last-seen values, and names with no value left as written", () => {
   const s = storeWith({ name: "X", value: "Open" }, { name: "Store", value: "Dollar Tree #42" }, { name: "Empty", value: "" });
-  s.vars[1].live = false;                                  // its page isn't open now
-  const r = P.fill("Status {{x}} at {{ Store }}; {{Empty}} and {{Nope}}", s);
+  s.vars[1].live = false; confirmLive(s);                  // not on the page you're on now
+  // the safe default: a value that isn't confirmed is never filled in
+  let r = P.fill("Status {{x}} at {{ Store }}; {{Empty}} and {{Nope}}", s);
+  assert.equal(r.text, "Status Open at {{ Store }}; {{Empty}} and {{Nope}}");
+  assert.deepEqual([r.old, r.unconfirmed, r.missing], [[], ["Store"], ["Empty", "Nope"]]);
+  // with "show and copy the last value seen" on
+  s.read = P.normRead({ showOld: true });
+  r = P.fill("Status {{x}} at {{ Store }}; {{Empty}} and {{Nope}}", s);
   assert.equal(r.text, "Status Open at Dollar Tree #42; {{Empty}} and {{Nope}}");
   assert.deepEqual(r.old, ["Store"]);
   assert.deepEqual(r.missing, ["Empty", "Nope"]);
-  assert.deepEqual(P.fill("no vars here", s), { text: "no vars here", old: [], missing: [] });
+  assert.deepEqual(P.fill("no vars here", s), { text: "no vars here", old: [], missing: [], unconfirmed: [] });
 });
 
 test("segments cut a title into text and variables, with their state", () => {
@@ -98,8 +106,9 @@ test("tabs are read best first: the tab you're on, the same kind of page, the sa
     { id: 5, url: "https://www.servicechannel.com/sc/wo/workorders/999", active: false, windowId: 2, lastAccessed: 20 },
     { id: 6, url: "chrome://newtab", active: false, windowId: 1 }
   ];
-  assert.deepEqual(P.tabsFor(v, tabs, 2).map(t => t.id), [4, 5, 3, 2]);
-  assert.deepEqual(P.tabsFor(v, tabs, 1).map(t => t.id), [5, 3, 2, 4]);
+  const any = P.normRead({ source: "any" });
+  assert.deepEqual(P.tabsFor(v, tabs, 2, any).map(t => t.id), [4, 5, 3, 2]);
+  assert.deepEqual(P.tabsFor(v, tabs, 1, any).map(t => t.id), [5, 3, 2, 4]);
 });
 
 test("applyReads: found values go live, the rest keep their last value; blocked is noted", () => {
@@ -109,7 +118,8 @@ test("applyReads: found values go live, the rest keep their last value; blocked 
   a.seenAt = b.seenAt = t0.toISOString();
   assert.equal(P.applyReads(s, { [a.id]: { value: " 1 ", url: "u", title: "T" } }, new Set([c.id]), new Date(t0.getTime() + 1000)), true);
   assert.deepEqual([a.value, a.live, b.value, b.live, c.blocked], ["1", true, "2", false, true]);
-  assert.deepEqual([P.state(a), P.state(b), P.state(c), P.state(null)], ["live", "old", "none", "missing"]);
+  confirmLive(s, t0.getTime() + 1000);
+  assert.deepEqual([P.state(a, s, t0.getTime() + 2000), P.state(b, s, t0.getTime() + 2000), P.state(c, s), P.state(null)], ["live", "old", "none", "missing"]);
   // reading the same value again a moment later needs no save
   assert.equal(P.applyReads(s, { [a.id]: { value: "1", url: "u", title: "T" } }, new Set([c.id]), new Date(t0.getTime() + 5000)), false);
   // a new value does
@@ -121,9 +131,8 @@ test("values are one tidy line, not too long; tooltips say where the value is fr
   assert.equal(P.cleanValue("  a\n\n b\u00a0c "), "a b c");
   assert.equal(P.cleanValue("x".repeat(900)).length, 500);
   const s = storeWith({ name: "X", value: "42" });
-  assert.match(P.describe(s.vars[0]), /= 42\nRead from an open tab/);
-  s.vars[0].live = false;
-  assert.match(P.describe(s.vars[0]), /Last seen .* Not on an open tab/);
+  assert.match(P.describe(s.vars[0], new Date(), "live"), /= 42\nJust read from the page you're on/);
+  assert.match(P.describe(s.vars[0]), /Last seen .* Not confirmed on the page you're on/);
   s.vars[0].blocked = true;
   assert.match(P.describe(s.vars[0]), /doesn't let me read www\.servicechannel\.com/);
   assert.match(P.describe(null), /right-click/);
@@ -236,4 +245,53 @@ test("a saved part and an inline part: the task shows and copies only that part"
   // names and renames see through the part
   assert.deepEqual(P.names("{{Raw:words 3}} {{Service}}"), ["Raw", "Service"]);
   assert.equal(P.renameInText("{{raw:words 3}} {{Raw}}", "Raw", "Visit").text, "{{Visit:words 3}} {{Visit}}");
+});
+
+// ---------------- never show an old value as current ----------------
+test("the tab you're working in: the front web tab of the window used last, else the web tab used last", () => {
+  const tabs = [
+    { id: 1, url: "https://a.com/x", active: true, windowId: 1, lastAccessed: 10 },
+    { id: 2, url: "https://b.com/y", active: true, windowId: 2, lastAccessed: 30 },
+    { id: 3, url: "chrome-extension://me/tasks/tasks.html?view=tab", active: true, windowId: 3, lastAccessed: 40 },
+    { id: 4, url: "https://a.com/z", active: false, windowId: 1, lastAccessed: 20 }
+  ];
+  assert.equal(P.workingTab(tabs, 1).id, 1);
+  assert.equal(P.workingTab(tabs, 2).id, 2);
+  assert.equal(P.workingTab(tabs, 3).id, 2, "Tasks in its own tab: the web page you used last");
+  assert.equal(P.workingTab([], 1), null);
+});
+
+test("by default only the working tab is read; when it's on another site nothing is read at all", () => {
+  const v = storeWith({}).vars[0];
+  const tabs = [
+    { id: 1, url: "https://mail.example.com/", active: true, windowId: 1, lastAccessed: 99 },
+    { id: 2, url: "https://www.servicechannel.com/sc/wo/workorders/888", active: false, windowId: 1, lastAccessed: 10 }
+  ];
+  assert.deepEqual(P.tabsFor(v, tabs, 1).map(t => t.id), []);
+  tabs[1].active = true; tabs[0].active = false;
+  assert.deepEqual(P.tabsFor(v, tabs, 1).map(t => t.id), [2]);
+});
+
+test("current means confirmed by a read of the working tab, recently, with that very value", () => {
+  const s = storeWith({ name: "X", value: "42" });
+  const v = s.vars[0], t = s.confirm.at;
+  assert.equal(P.state(v, s, t + 1000), "live");
+  assert.equal(P.state(v, s, t + s.read.liveForSec * 1000 + 1), "old", "too old");
+  v.value = "43";                                   // a newer value arrived from somewhere else
+  assert.equal(P.state(v, s, t + 1000), "old", "a value is current only if the read confirmed that exact value");
+  v.value = "42"; s.confirm = { at: 0, ids: {} };   // the page changed: nothing confirmed
+  assert.equal(P.state(v, s), "old");
+  assert.equal(P.state(v), "old", "with nothing confirmed, nothing is current");
+  assert.deepEqual(P.segments("{{X}}", s).map(x => x.state), ["unconfirmed"]);
+  s.read = P.normRead({ showOld: true });
+  assert.deepEqual(P.segments("{{X}}", s).map(x => [x.state, x.value]), [["old", "42"]]);
+  assert.match(P.describeSeg(P.segments("{{X}}", Object.assign(s, { read: P.normRead() }))[0]), /isn't confirmed on the page you're on/);
+});
+
+test("reading settings: defaults, limits, and nothing silly", () => {
+  assert.deepEqual(P.normRead(), P.READ_DEFAULTS);
+  const r = P.normRead({ source: "nope", liveForSec: 0, pollSec: 9999, settleMs: "x", visibleOnly: false, showOld: "yes" });
+  assert.deepEqual([r.source, r.liveForSec, r.pollSec, r.settleMs, r.visibleOnly, r.showOld],
+    ["working", P.READ_LIMITS.liveForSec[0], P.READ_LIMITS.pollSec[1], P.READ_DEFAULTS.settleMs, false, false]);
+  assert.equal(P.specFor(storeWith({}).vars[0], "https://www.servicechannel.com/x", { visibleOnly: false }).visibleOnly, false);
 });

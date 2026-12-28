@@ -25,7 +25,9 @@
 // Everything above "storage" is pure and unit-tested in vars/test/.
 globalThis.PageVars = globalThis.PageVars || (() => {
   const STORAGE_KEY = "pageVars";
-  const MSG = { REFRESH: "pagevars-refresh", ALLOW: "pagevars-allow" };
+  const MSG = { REFRESH: "pagevars-refresh", ALLOW: "pagevars-allow", CHANGED: "pagevars-changed", WATCH: "pagevars-watch" };
+  // chrome.storage.session: { at, seq, tabId, url, ids: { [varId]: value } } - what the last read confirmed on the working tab
+  const CONFIRM_KEY = "pageVarsConfirm";
   const MAX_VALUE = 500;
   const RE = /\{\{\s*([^{}\n]+?)\s*\}\}/g;
   const isObj = v => !!v && typeof v === "object" && !Array.isArray(v);
@@ -44,6 +46,44 @@ globalThis.PageVars = globalThis.PageVars || (() => {
     { id: "UTC", label: "UTC", short: ["UTC", "GMT", "Z"] },
     { id: "local", label: "This computer's time zone", short: ["LOCAL"] }
   ];
+  // How the pages are read (Tasks > {{ }} > Reading the page). Every timing lives here, nowhere else.
+  //   source:      "working" = only the tab you're working in (the front tab of the window you used last, or the web
+  //                tab you used last when that's an extension page); "any" = any open tab on that site, best first.
+  //   visibleOnly: ignore elements that aren't shown (Salesforce keeps earlier records hidden on the page).
+  //   liveForSec:  a value is shown as current (blue) only this long after a read confirmed it on the working tab.
+  //   pollSec:     while Tasks shows a page variable, read the working tab this often.
+  //   settleMs:    after the page changes (a new record, new address), wait until it's been quiet this long before reading.
+  //   settleMaxMs: give up waiting for quiet after this long (the value then counts as not confirmed).
+  //   copyWaitMs:  ⧉ waits this long for a fresh read; a value not confirmed by then is left as {{name}}.
+  //   showOld:     show (grey) and copy the last value seen when it can't be confirmed now.
+  const READ_DEFAULTS = { source: "working", visibleOnly: true, liveForSec: 10, pollSec: 3, settleMs: 400, settleMaxMs: 5000, copyWaitMs: 3000, showOld: false };
+  const READ_LIMITS = { liveForSec: [2, 600], pollSec: [1, 120], settleMs: [0, 5000], settleMaxMs: [500, 30000], copyWaitMs: [500, 15000] };
+  function normRead(raw) {
+    const r = Object.assign({}, READ_DEFAULTS, isObj(raw) ? raw : {}), out = {};
+    out.source = r.source === "any" ? "any" : "working";
+    out.visibleOnly = r.visibleOnly !== false;
+    out.showOld = r.showOld === true;
+    for (const [k, [lo, hi]] of Object.entries(READ_LIMITS)) {
+      const n = Number(r[k]);
+      out[k] = Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : READ_DEFAULTS[k];
+    }
+    return out;
+  }
+  // The tab you're working in: the front web tab of the window you used last; when that window shows an extension
+  // page (like Tasks in a tab), the web tab you used last. null when no web page is open.
+  function workingTab(tabs, focusedWindowId) {
+    const web = (tabs || []).filter(t => pageOf(t.url));
+    const front = web.find(t => t.active && t.windowId === focusedWindowId);
+    if (front) return front;
+    return web.slice().sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0))[0] || null;
+  }
+  // Is a variable's value confirmed right now? confirm = { at, ids: { [varId]: value } } from the last read of the working tab.
+  function confirmed(v, store, now = Date.now()) {
+    const c = store && store.confirm;
+    if (!c || !c.ids || !Object.prototype.hasOwnProperty.call(c.ids, v.id)) return false;
+    return c.ids[v.id] === v.value && now - c.at <= normRead(store.read).liveForSec * 1000;
+  }
+
   const CLOCK_DEFAULTS = { zone: "America/New_York", date: "MM/DD/YYYY", time: "hh:mm A", now: "YYYY-MM-DD hh:mm A z" };
   const ZONE_NAMES = { "Asia/Manila": "PHT", UTC: "UTC" };   // where Chrome's own short name is only "GMT+8"
 
@@ -309,7 +349,7 @@ globalThis.PageVars = globalThis.PageVars || (() => {
         live: !!v.live, blocked: !!v.blocked, createdAt: String(v.createdAt || "")
       });
     }
-    return { vars, clock: normClock(isObj(raw) ? raw.clock : null) };
+    return { vars, clock: normClock(isObj(raw) ? raw.clock : null), read: normRead(isObj(raw) ? raw.read : null) };
   }
 
   const byName = (store, name) => store.vars.find(v => same(v.name, name)) || null;
@@ -396,8 +436,9 @@ globalThis.PageVars = globalThis.PageVars || (() => {
     return changed;
   }
 
-  // How a variable stands: "live" (read just now from an open tab), "old" (last value it saw), "none" (no value yet).
-  const state = v => !v ? "missing" : v.live && v.value ? "live" : v.value ? "old" : "none";
+  // How a variable stands: "live" (confirmed on the working tab in the last few seconds), "old" (only a last-seen value),
+  // "none" (no value yet). With no store, only "old" / "none": nothing counts as current without a confirming read.
+  const state = (v, store, now = Date.now()) => !v ? "missing" : v.value && confirmed(v, store, now) ? "live" : v.value ? "old" : "none";
 
   // A text cut into plain parts and variable parts, for drawing: [{ text }, { name, raw, var, state }].
   function segments(text, store, now = new Date()) {
@@ -415,21 +456,23 @@ globalThis.PageVars = globalThis.PageVars || (() => {
       const tok = splitToken(m[1]), name = cleanName(tok.name);
       if (!name) continue;
       if (m.index > at) out.push({ text: s.slice(at, m.index) });
-      out.push(varSeg(store, name, tok.spec, m[0]));
+      out.push(varSeg(store, name, tok.spec, m[0], now));
       at = m.index + m[0].length;
     }
     if (at < s.length) out.push({ text: s.slice(at) });
     return out;
   }
 
-  // One page variable in a text, with its part taken: state live | old | none | missing | nomatch | bad.
-  function varSeg(store, name, spec, raw) {
-    const v = byName(store, name), seg = { name, raw, var: v, state: state(v), spec };
+  // One page variable in a text, with its part taken: state live | old | unconfirmed | none | missing | nomatch | bad.
+  // "unconfirmed": there is a last-seen value but it isn't confirmed on the page you're on, and Settings say not to show it.
+  function varSeg(store, name, spec, raw, now = Date.now()) {
+    const v = byName(store, name), seg = { name, raw, var: v, state: state(v, store, +now), spec };
     if (!v) return seg;
+    if (seg.state === "old" && !normRead(store.read).showOld) seg.state = "unconfirmed";
     const part = spec !== null && spec !== undefined ? spec : v.part;
     seg.part = part || "";
     if (spec !== null && spec !== undefined && parsePart(spec).error) return Object.assign(seg, { state: "bad", error: parsePart(spec).error });
-    if (!v.value) return seg;
+    if (!v.value || seg.state === "unconfirmed") return seg;
     const r = applyPart(v.value, part);
     if (r.error) return Object.assign(seg, { state: "bad", error: r.error });
     if (r.nomatch) return Object.assign(seg, { state: "nomatch" });
@@ -438,36 +481,43 @@ globalThis.PageVars = globalThis.PageVars || (() => {
   }
 
   // The text with every {{name}} that has a value filled in. One with no value stays as {{name}}.
-  // Returns { text, old: [names filled with a last-seen value], missing: [names left as they are] }.
+  // Returns { text, old: [names filled with a last-seen value], missing: [names left as they are],
+  //           unconfirmed: [names left as they are because their value isn't confirmed on the page you're on] }.
   function fill(text, store, now = new Date()) {
-    const old = [], missing = [];
+    const old = [], missing = [], unconfirmed = [];
     const note = (arr, n) => { if (!arr.some(x => same(x, n) || x === n)) arr.push(n); };
     const out = String(text ?? "").replace(RE, (m, n) => {
       const r = parseReserved(n);
       if (r) { if (r.error) { note(missing, n.trim()); return m; } return clockValue(r, store.clock, now); }
       const tok = splitToken(n), name = cleanName(tok.name);
       if (!name) return m;
-      const seg = varSeg(store, name, tok.spec, m);
+      const seg = varSeg(store, name, tok.spec, m, now);
       if (seg.state === "live") return seg.value;
       if (seg.state === "old") { note(old, seg.var.name); return seg.value; }
+      if (seg.state === "unconfirmed") { note(unconfirmed, seg.var.name); return m; }
       note(missing, seg.var ? seg.var.name + (tok.spec !== null ? ":" + tok.spec : "") : name);
       return m;
     });
-    return { text: out, old, missing };
+    return { text: out, old, missing, unconfirmed };
   }
 
   // What a page is asked to read for a variable, on one tab. loose: the tab shows the same kind of page as where it
   // was saved, so the CSS path alone is trusted; on other pages the label next to it must match too.
-  const specFor = (v, tabUrl) => {
-    const p = pageOf(tabUrl);
-    return { id: v.id, chain: v.chain, label: v.label, labelHow: v.labelHow, strong: v.strong, loose: !!p && shape(p.path) === shape(v.path) };
+  const specFor = (v, tabUrl, read) => {
+    const p = pageOf(tabUrl), r = normRead(read);
+    return { id: v.id, chain: v.chain, label: v.label, labelHow: v.labelHow, strong: v.strong, loose: !!p && shape(p.path) === shape(v.path),
+      visibleOnly: r.visibleOnly };
   };
 
   // Which open tabs to read for a variable, best first:
   // the tab you are looking at, then tabs on the same page as where it was saved, then other tabs on the same site,
   // most recently used first. Tabs on other sites are never read.
   // tabs: [{ id, url, active, lastAccessed, windowId }]; focusedWindowId: the last focused window.
-  function tabsFor(v, tabs, focusedWindowId) {
+  function tabsFor(v, tabs, focusedWindowId, read) {
+    if (normRead(read).source === "working") {
+      const w = workingTab(tabs, focusedWindowId), p = w && pageOf(w.url);
+      return p && p.host === v.host ? [w] : [];
+    }
     const score = t => {
       const p = pageOf(t.url);
       if (!p || p.host !== v.host) return -1;
@@ -527,24 +577,29 @@ globalThis.PageVars = globalThis.PageVars || (() => {
   function describeSeg(seg, now = new Date()) {
     const v = seg.var;
     if (!v) return describe(null, now);
+    if (seg.state === "unconfirmed") return `{{${v.name}}} isn't confirmed on the page you're on, so it isn't shown or copied.\n` +
+      `Open its page (${v.title || v.host}) in the tab you're working in. Last seen ${ago(v.seenAt, now)}: ${v.value}` +
+      (v.blocked ? `\nChrome doesn't let me read ${v.host}: allow it in Tasks > {{ }}.` : "");
     if (seg.state === "bad") return `{{${seg.raw.slice(2, -2).trim()}}}: ${seg.error}`;
     const partNote = seg.part ? `\nPart: ${seg.part}, of "${v.value}"` : "";
     if (seg.state === "nomatch") return `{{${v.name}}}: the part (${seg.part}) isn't in the value now:\n"${v.value}"`;
-    return describe(v, now).replace(`= ${v.value}`, `= ${seg.value ?? v.value}`) + partNote;
+    return describe(v, now, seg.state).replace(`= ${v.value}`, `= ${seg.value ?? v.value}`) + partNote;
   }
 
   // A tooltip for one variable.
-  function describe(v, now = new Date()) {
+  function describe(v, now = new Date(), st = v ? (v.value ? "old" : "none") : "missing") {
     if (!v) return "No such variable yet: right-click the element on its page > Save as a {{variable}} for Tasks…";
-    const st = state(v);
     const where = v.seenTitle || v.title || v.host;
-    if (st === "live") return `{{${v.name}}} = ${v.value}\nRead from an open tab: ${where}`;
-    if (st === "old") return `{{${v.name}}} = ${v.value}\nLast seen ${ago(v.seenAt, now)} on ${where}. ` +
-      (v.blocked ? `Chrome doesn't let me read ${v.host}: allow it in Tasks > {{ }} variables.` : `Not on an open tab now, so this may be out of date.`);
+    if (st === "live") return `{{${v.name}}} = ${v.value}\nJust read from the page you're on: ${where}`;
+    if (st === "old" || st === "unconfirmed") return `{{${v.name}}} = ${v.value}\nLast seen ${ago(v.seenAt, now)} on ${where}. ` +
+      (v.blocked ? `Chrome doesn't let me read ${v.host}: allow it in Tasks > {{ }} variables.` : `Not confirmed on the page you're on, so this may be out of date.`);
     return `{{${v.name}}} has no value yet. Open ${v.title || v.host} so I can read it.`;
   }
 
   // ---------------- storage (extension pages and the background) ----------------
+  async function loadConfirm() {
+    try { const d = await chrome.storage.session.get(CONFIRM_KEY); return d[CONFIRM_KEY] || { at: 0, ids: {} }; } catch { return { at: 0, ids: {} }; }
+  }
   async function load() {
     const d = await chrome.storage.local.get(STORAGE_KEY);
     return normalize(d[STORAGE_KEY]);
@@ -567,7 +622,7 @@ globalThis.PageVars = globalThis.PageVars || (() => {
     });
   }
 
-  return { STORAGE_KEY, MSG, RE, RESERVED, ZONES, CLOCK_DEFAULTS, isReserved, zoneOf, zoneLabel, normClock, parseReserved, clockValue, describeClock,
+  return { CONFIRM_KEY, READ_DEFAULTS, READ_LIMITS, normRead, workingTab, confirmed, loadConfirm, STORAGE_KEY, MSG, RE, RESERVED, ZONES, CLOCK_DEFAULTS, isReserved, zoneOf, zoneLabel, normClock, parseReserved, clockValue, describeClock,
     hasTokens, usesClock, splitToken, parsePart, applyPart, numberedWords, partFields, partSpec, partEditor, varSeg, describeSeg, cleanName, same, names, shape, specFor, hasVars, cleanValue, normalize, byName, byId, pageOf, sitePattern,
     put, rename, remove, restore, renameInText, renameInTree, state, segments, fill, tabsFor, applyReads, ago, describe,
     load, save, mutate, onChange };

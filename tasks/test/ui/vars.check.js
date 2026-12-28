@@ -24,7 +24,7 @@ const tasks = [
   N("b", "Plain task"),
   N("c", "Visit at {{Service}} / {{Svc:between \"2026\" and \"EST\"}} / {{Svc:words 3}}")
 ];
-const pageVars = { vars: [
+const pageVars = { read: { showOld: true, liveForSec: 600 }, vars: [
   { id: "1", name: "WO", host: "www.servicechannel.com", path: "/sc/wo/1", url: "https://www.servicechannel.com/sc/wo/1", chain: ["#wo"], value: "12345", live: true, seenAt: new Date(now).toISOString() },
   { id: "3", name: "Service", host: "www.servicechannel.com", path: "/sc/wo/1", url: "https://www.servicechannel.com/sc/wo/1", chain: ["#sd"], value: "Service Date: 12/22/2026 9:15 AM EST", part: "words 4-5", live: true, seenAt: new Date(now).toISOString() },
   { id: "4", name: "Svc", host: "www.servicechannel.com", path: "/sc/wo/1", url: "https://www.servicechannel.com/sc/wo/1", chain: ["#sd"], value: "Service Date: 12/22/2026 9:15 AM EST", live: true, seenAt: new Date(now).toISOString() },
@@ -36,6 +36,13 @@ async function tasksPage(browser, time) {
   page.on("pageerror", e => failures.push("page error: " + e.message));
   await page.clock.install({ time: new Date(time) });
   await page.addInitScript(stub, { tasks, extra: { pageVars } });
+  // as if the background just read the page you're on: {{WO}}, {{Service}} and {{Svc}} confirmed, {{Store}} not (its page isn't open);
+  // "show the last value seen" on, so {{Store}} shows grey here
+  await page.addInitScript(() => {
+    const confirm = () => chrome.storage.session.set({ pageVarsConfirm: { at: Date.now(), ids: { 1: "12345", 3: "Service Date: 12/22/2026 9:15 AM EST", 4: "Service Date: 12/22/2026 9:15 AM EST" } } });
+    confirm(); setInterval(confirm, 1000);
+    chrome.runtime.sendMessage = async () => { await confirm(); return { ok: true }; };
+  });
   await page.addInitScript(() => { window.__copied = []; Object.defineProperty(navigator, "clipboard", { value: { writeText: async t => { window.__copied.push(t); } } }); });
   await page.goto("file://" + path.join(ext, "tasks/tasks.html?view=tab"));
   await page.waitForSelector('#lists .row[data-id="a"]', { timeout: 8000 });
@@ -95,7 +102,7 @@ const chips = page => page.$$eval('.row[data-id="a"] .title .pv', cs => cs.map(c
   await page.waitForTimeout(900);
   const savedPart = await page.evaluate(() => chrome.storage.local.get("pageVars").then(d => d.pageVars.vars.find(v => v.name === "Svc").part));
   check(savedPart === "words 4-5", "the part is saved: " + savedPart);
-  await page.click("#varDialog summary");
+  await page.click('#varDialog summary:has-text("Formats")');
   if (shots) await page.screenshot({ path: path.join(shots, "2-manager.png"), fullPage: true });
   await page.selectOption("#clockZone", "Asia/Manila");
   await page.waitForFunction(() => document.querySelector('.row[data-id="a"] .pv').textContent.includes("PHT"), null, { timeout: 4000 }).catch(() => {});
@@ -172,7 +179,7 @@ const chips = page => page.$$eval('.row[data-id="a"] .title .pv', cs => cs.map(c
 
   // the page changes: a banner pushes everything down, values differ
   await page.evaluate(() => { document.body.insertAdjacentHTML("afterbegin", "<div>Banner</div><div class='row'><span>x</span><span>y</span></div>"); document.querySelectorAll(".v")[0].textContent = "67890"; });
-  const read = await page.evaluate(specs => window.__pageVars.readAll(specs), [saved, saved2].map((s, i) => ({ id: String(i), chain: s.chain, label: s.label, labelHow: s.labelHow, strong: s.strong, loose: true })));
+  const read = await page.evaluate(specs => window.__pageVars.readAll(specs).then(r => r.values), [saved, saved2].map((s, i) => ({ id: String(i), chain: s.chain, label: s.label, labelHow: s.labelHow, strong: s.strong, loose: true })));
   check(read["0"] && read["0"].value === "67890" && read["1"] && read["1"].value === "Open", "values are found again after the layout moved: " + JSON.stringify(read));
   await page.close();
 

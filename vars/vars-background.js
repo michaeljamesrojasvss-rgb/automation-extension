@@ -68,7 +68,9 @@
   }
 
   // ---------------- reading the open tabs ----------------
-  let running = null, again = false;
+  // What a read confirmed goes to chrome.storage.session (PageVars.CONFIRM_KEY); Tasks shows a value as current only
+  // while it is confirmed there. A read that finished after the page moved on, or older than the last one saved, is dropped.
+  let running = null, again = false, seq = 0, savedSeq = 0;
   function refresh() {
     if (running) { again = true; return running; }
     running = (async () => {
@@ -76,16 +78,26 @@
     })().catch(e => console.warn("[pagevars] refresh:", e)).finally(() => { running = null; });
     return running;
   }
+  const setConfirm = c => chrome.storage.session.set({ [PageVars.CONFIRM_KEY]: c }).catch(() => {});
+  // Nothing is confirmed any more (the page you're on changed): Tasks stops showing values as current at once.
+  async function unconfirm(reason) {
+    const mine = ++seq;
+    savedSeq = mine;
+    await setConfirm({ at: 0, seq: mine, ids: {}, reason });
+  }
 
   async function readTabs() {
+    const mine = ++seq;
     const store = await PageVars.load();
+    const read = store.read;
     if (!store.vars.length) return;
     const tabs = (await chrome.tabs.query({})).filter(t => !t.discarded && t.url);
     const win = await chrome.windows.getLastFocused().catch(() => null);
+    const working = PageVars.workingTab(tabs, win && win.id);
     const plan = new Map();                        // tab id -> { tab, vars }
     const order = new Map();                       // var id -> its tabs, best first
     for (const v of store.vars) {
-      const list = PageVars.tabsFor(v, tabs, win && win.id).slice(0, PER_VAR_TABS);
+      const list = PageVars.tabsFor(v, tabs, win && win.id, read);
       order.set(v.id, list);
       for (const t of list) {
         if (!plan.has(t.id)) plan.set(t.id, { tab: t, vars: [] });
@@ -94,18 +106,27 @@
     }
     const results = new Map(), failed = new Set();
     await Promise.all([...plan.values()].map(async ({ tab, vars }) => {
-      const specs = vars.map(v => PageVars.specFor(v, tab.url));
+      const specs = vars.map(v => PageVars.specFor(v, tab.url, read));
+      const opts = { settleMs: read.settleMs, settleMaxMs: read.settleMaxMs, watch: true };
       const run = async allFrames => {
         const target = { tabId: tab.id, allFrames };
         await chrome.scripting.executeScript({ target, files: FILES });
-        const res = await chrome.scripting.executeScript({ target, func: s => window.__pageVars ? window.__pageVars.readAll(s) : {}, args: [specs] });
+        const res = await chrome.scripting.executeScript({ target, func: (s, o) => window.__pageVars ? window.__pageVars.readAll(s, o) : null, args: [specs, opts] });
+        const main = res.find(r => (r.frameId || 0) === 0);
+        // the page didn't settle, or its address changed while reading: nothing here counts
+        if (!main || !main.result || main.result.unsettled) return { values: {}, url: main && main.result ? main.result.url : "" };
         const merged = {};
         res.sort((a, b) => (a.frameId || 0) - (b.frameId || 0))   // the page itself before its frames
-          .forEach(r => Object.entries(r.result || {}).forEach(([id, f]) => { if (!merged[id]) merged[id] = f; }));
-        return merged;
+          .forEach(r => { if (r.result && !r.result.unsettled) Object.entries(r.result.values || {}).forEach(([id, f]) => { if (!merged[id]) merged[id] = f; }); });
+        return { values: merged, url: main.result.url };
       };
-      try { results.set(tab.id, await run(true)); }
-      catch { try { results.set(tab.id, await run(false)); } catch { failed.add(tab.id); } }
+      let got;
+      try { got = await run(true); }
+      catch { try { got = await run(false); } catch { failed.add(tab.id); return; } }
+      // the tab may have moved to another record while it was being read
+      const now = await chrome.tabs.get(tab.id).catch(() => null);
+      if (!now || now.url !== got.url || now.url !== tab.url) { again = true; return; }
+      results.set(tab.id, got.values);
     }));
     const found = {}, blocked = new Set();
     for (const v of store.vars) {
@@ -113,30 +134,46 @@
       for (const t of list) { const r = results.get(t.id); if (r && r[v.id]) { found[v.id] = r[v.id]; break; } }
       if (!found[v.id] && list.length && list.every(t => failed.has(t.id))) blocked.add(v.id);
     }
+    if (mine < savedSeq) return;                   // a newer read (or a page change) already spoke
+    savedSeq = mine;
     await PageVars.mutate(s => {
       // only the variables read now (one may have been added or renamed meanwhile)
       const known = new Set(store.vars.map(v => v.id));
       const part = { vars: s.vars.filter(v => known.has(v.id)) };
       return PageVars.applyReads(part, found, blocked) ? true : false;
     });
+    const ids = Object.fromEntries(Object.entries(found).map(([id, f]) => [id, PageVars.cleanValue(f.value)]));
+    await setConfirm({ at: Date.now(), seq: mine, tabId: working ? working.id : null, url: working ? working.url : "", ids });
   }
 
-  // A tab on a variable's site loaded or came to the front: read again (soon, once).
-  let soon = 0;
-  async function maybeRefresh(url) {
-    const p = url ? PageVars.pageOf(url) : null;
-    if (url && !p) return;
+  // The tab you're working in changed (another tab or window, or a new address in it): drop what was confirmed and read again.
+  let soon = 0, lastWorking = "";
+  async function workingMaybeChanged(tabId) {
     const store = await PageVars.load();
-    if (!store.vars.length || (p && !store.vars.some(v => v.host === p.host))) return;
+    if (!store.vars.length) return;
+    const tabs = (await chrome.tabs.query({})).filter(t => !t.discarded && t.url);
+    const win = await chrome.windows.getLastFocused().catch(() => null);
+    const w = PageVars.workingTab(tabs, win && win.id);
+    const key = w ? w.id + " " + w.url : "";
+    const changed = key !== lastWorking;
+    if (changed) { lastWorking = key; await unconfirm("page changed"); }
+    if (!changed && (tabId === undefined || !w || w.id !== tabId)) return;   // something in another tab: nothing to do
     clearTimeout(soon);
-    soon = setTimeout(refresh, 700);
+    soon = setTimeout(refresh, 0);
   }
-  chrome.tabs.onUpdated.addListener((id, change, tab) => { if (change.status === "complete") maybeRefresh(tab.url); });
-  chrome.tabs.onActivated.addListener(info => chrome.tabs.get(info.tabId).then(t => maybeRefresh(t.url)).catch(() => {}));
-  chrome.tabs.onRemoved.addListener(() => maybeRefresh(""));
+  chrome.tabs.onUpdated.addListener((id, change) => { if (change.url || change.status === "complete") workingMaybeChanged(id); });
+  chrome.tabs.onActivated.addListener(() => workingMaybeChanged());
+  chrome.tabs.onRemoved.addListener(() => workingMaybeChanged());
+  if (chrome.windows && chrome.windows.onFocusChanged) chrome.windows.onFocusChanged.addListener(() => workingMaybeChanged());
 
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-    if (!msg || msg.type !== PageVars.MSG.REFRESH) return;
+    if (!msg) return;
+    if (msg.type === PageVars.MSG.CHANGED) {
+      // a page we read says its record or address changed
+      (msg.urlChanged ? unconfirm("address changed") : Promise.resolve()).then(() => refresh());
+      return;
+    }
+    if (msg.type !== PageVars.MSG.REFRESH) return;
     refresh().then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
     return true;
   });

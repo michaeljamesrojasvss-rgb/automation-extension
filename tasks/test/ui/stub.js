@@ -35,13 +35,28 @@ function stub(seed) {
   const openTabs = (!Array.isArray(seed) && seed.tabs) || [];
   window.__tabsMade = [];
   const query = q => openTabs.filter(t => !(q && q.active) || t.active).map(t => Object.assign({ windowId: 1 }, t));
+  // chrome.storage.session: its own area, with its own change events
+  const sstore = {};
+  const session = {
+    get: (keys, cb) => { const out = {}; (typeof keys === "string" ? [keys] : Array.isArray(keys) ? keys : Object.keys(keys || sstore)).forEach(k => { if (k in sstore) out[k] = JSON.parse(JSON.stringify(sstore[k])); }); if (cb) cb(out); return Promise.resolve(out); },
+    set: (obj, cb) => {
+      const changes = {};
+      for (const [k, v] of Object.entries(obj)) { changes[k] = { oldValue: sstore[k], newValue: v }; sstore[k] = JSON.parse(JSON.stringify(v)); }
+      setTimeout(() => listeners.forEach(f => f(changes, "session")), 0);
+      if (cb) cb(); return Promise.resolve();
+    },
+    remove: (k, cb) => { delete sstore[k]; if (cb) cb(); return Promise.resolve(); }
+  };
+  const storage = { local, sync: local, session, onChanged: storageEv() };
+  // made once, so a check can replace a function on them (e.g. chrome.runtime.sendMessage)
+  const runtime = new Proxy({ getURL: p => new URL("../" + String(p).replace(/^\//, ""), location.href).href, lastError: undefined, id: "test" }, { get: (o, kk) => kk in o ? o[kk] : kk.startsWith("on") ? ev() : deep() });
   const tabs = new Proxy({}, { get: (t, k) => k.startsWith("on") ? ev() : k === "query" ? (q, cb) => { const r = query(q); if (cb) cb(r); return Promise.resolve(r); }
     : k === "connect" ? () => ({ onDisconnect: ev(), onMessage: ev(), postMessage() {}, disconnect() {} })
     : k === "create" ? async o => { window.__tabsMade.push(o.url); return { id: 99 }; } : deep() });
   const windows = new Proxy({}, { get: (t, k) => k.startsWith("on") ? ev() : k === "getCurrent" ? async () => ({ id: 1 }) : deep() });
   window.chrome = new Proxy({}, {
-    get: (t, k) => k === "commands" ? { getAll: async () => [] } : k === "storage" ? { local, sync: local, session: local, onChanged: storageEv() } : k === "tabs" ? tabs : k === "windows" ? windows
-      : k === "runtime" ? new Proxy({ getURL: p => new URL("../" + String(p).replace(/^\//, ""), location.href).href, lastError: undefined, id: "test" }, { get: (o, kk) => kk in o ? o[kk] : kk.startsWith("on") ? ev() : deep() })
+    get: (t, k) => k === "commands" ? { getAll: async () => [] } : k === "storage" ? storage : k === "tabs" ? tabs : k === "windows" ? windows
+      : k === "runtime" ? runtime
       : deep()
   });
 }

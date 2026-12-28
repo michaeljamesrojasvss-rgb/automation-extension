@@ -7,7 +7,10 @@
 // Finding an element again: a CSS path per document / shadow root (stable ids and attributes first, then
 // tag:nth-of-type steps), checked against the caption next to it; the caption alone is the fallback.
 (() => {
-  if (window.__pageVars) return;
+  // a copy from before an extension update stays in the page: replace it, don't keep it
+  const VER = (() => { try { return chrome.runtime.getManifest().version; } catch { return ""; } })();
+  if (window.__pageVars && window.__pageVars.v === VER) return;
+  try { if (window.__pageVars && window.__pageVars.stop) window.__pageVars.stop(); } catch {}
   const Z = 2147483647;
   let lastRight = null, lastRightAt = 0;
   // remember what was right-clicked, so the menu item knows the element (composedPath reaches into shadow DOM)
@@ -87,12 +90,22 @@
     }
     return { chain, strong };
   }
-  function resolve(chain) {
+  // Shown on the page (not display:none / visibility:hidden, here or above). Salesforce keeps earlier records on the
+  // page, hidden, after you open another one; those must never be read.
+  function isShown(el) {
+    if (!el || !el.isConnected) return false;
+    if (el.checkVisibility) return el.checkVisibility({ visibilityProperty: true });
+    return el.getClientRects().length > 0;
+  }
+  function resolve(chain, visibleOnly = false) {
     let root = document, el = null;
     for (let i = 0; i < chain.length; i++) {
-      try { el = root.querySelector(chain[i]); } catch { return null; }
+      let all;
+      try { all = [...root.querySelectorAll(chain[i])]; } catch { return null; }
+      const last = i === chain.length - 1;
+      el = all.find(e => (!visibleOnly || isShown(e)) && (last || shadowOf(e))) || null;
       if (!el) return null;
-      if (i < chain.length - 1) { root = shadowOf(el); if (!root) return null; }
+      if (!last) root = shadowOf(el);
     }
     return el;
   }
@@ -127,18 +140,19 @@
   }
 
   // Finds a value by its caption alone (when the page's layout changed).
-  function byCaption(label, how) {
+  function byCaption(label, how, visibleOnly = false) {
     const want = capKey(label);
     if (!want) return null;
+    const ok = e => !visibleOnly || isShown(e);
     if (how === "aria") {
-      for (const e of document.querySelectorAll("[aria-label]")) if (capKey(e.getAttribute("aria-label")) === want && valueOf(e)) return e;
+      for (const e of document.querySelectorAll("[aria-label]")) if (capKey(e.getAttribute("aria-label")) === want && valueOf(e) && ok(e)) return e;
       return null;
     }
     const all = document.body ? document.body.querySelectorAll("*") : [];
     let seen = 0;
     for (const e of all) {
       if (++seen > 20000) break;
-      if (e.children.length > 2 || capKey(e.textContent) !== want) continue;
+      if (e.children.length > 2 || capKey(e.textContent) !== want || !ok(e)) continue;
       let target = null;
       if (how === "for" && e.tagName === "LABEL" && e.htmlFor) target = document.getElementById(e.htmlFor);
       else if (how === "prev") target = e.nextElementSibling;
@@ -148,30 +162,100 @@
         const row = table && [...table.querySelectorAll("tbody tr")].find(r => r.children[i] && valueOf(r.children[i]));
         target = row ? row.children[i] : null;
       }
-      if (target && valueOf(target)) return target;
+      if (target && valueOf(target) && ok(target)) return target;
     }
     return null;
   }
 
   function read(spec) {
-    const el = resolve(spec.chain || []);
+    const el = resolve(spec.chain || [], spec.visibleOnly);
     if (el) {
       const val = valueOf(el);
       const capOk = !spec.label || capKey(captionOf(el).label) === capKey(spec.label);
       if (val && capOk && (spec.loose || spec.strong || spec.label)) return { value: val, how: "path" };
     }
     if (spec.label) {
-      const t = byCaption(spec.label, spec.labelHow);
+      const t = byCaption(spec.label, spec.labelHow, spec.visibleOnly);
       if (t) return { value: valueOf(t), how: "caption" };
     }
     return null;
   }
-  function readAll(specs) {
+  function readNow(specs) {
     const out = {};
     for (const s of specs || []) {
       try { const r = read(s); if (r && r.value) out[s.id] = { value: r.value, how: r.how, url: location.href, title: document.title }; } catch {}
     }
     return out;
+  }
+
+  // ---------------- noticing changes (single-page apps change records without loading a page) ----------------
+  let changedAt = 0, urlAt = 0, lastUrl = location.href;
+  let watch = null;                              // { specs, opts, sent } from the last read the background asked for
+  let watchTimer = 0;
+  const quietFor = () => Date.now() - Math.max(changedAt, urlAt);
+  const tell = msg => { try { chrome.runtime.sendMessage(msg).catch(() => {}); } catch { stopWatching(); } };   // extension reloaded: stop
+  function urlCheck() {
+    if (location.href === lastUrl) return;
+    lastUrl = location.href;
+    urlAt = Date.now();
+    if (watch) tell({ type: PageVars.MSG.CHANGED, url: location.href, urlChanged: true });
+  }
+  function noteChange() {
+    changedAt = Date.now();
+    urlCheck();
+    if (!watch || watchTimer) return;
+    watchTimer = setTimeout(checkWatch, watch.opts.settleMs || 0);
+  }
+  // A while after a change: if what the background watches now reads differently, say so (it then reads again).
+  // On a page that never goes quiet, the new reading must come out the same twice in a row first.
+  function checkWatch() {
+    watchTimer = 0;
+    if (!watch) return;
+    const now = JSON.stringify(Object.fromEntries(Object.entries(readNow(watch.specs)).map(([k, v]) => [k, v.value])));
+    const quiet = quietFor() >= (watch.opts.settleMs || 0);
+    if (now !== watch.sent && (quiet || now === watch.pending)) {
+      watch.sent = now; watch.pending = "";
+      tell({ type: PageVars.MSG.CHANGED, url: location.href, urlChanged: false });
+      return;
+    }
+    watch.pending = now === watch.sent ? "" : now;
+    if (!quiet || watch.pending) watchTimer = setTimeout(checkWatch, watch.opts.settleMs || 0);
+  }
+  const observer = new MutationObserver(noteChange);
+  const startWatching = () => {
+    try { observer.observe(document, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["class", "style", "hidden", "aria-hidden", "value"] }); } catch {}
+  };
+  function stopWatching() { observer.disconnect(); watch = null; }
+  startWatching();
+  ["input", "change", "popstate", "hashchange"].forEach(t => addEventListener(t, noteChange, true));
+  try { if (window.navigation) window.navigation.addEventListener("currententrychange", noteChange); } catch {}
+
+  // Reads after the page has been quiet for opts.settleMs (at most opts.settleMaxMs), so a record that is still
+  // being swapped in is never read half-way. { values, url, title, unsettled }: unsettled = it didn't settle, or the
+  // address changed during the read; then nothing it read counts.
+  async function readAll(specs, opts = {}) {
+    const settle = Math.max(0, opts.settleMs || 0), max = Math.max(settle, opts.settleMaxMs || 0), t0 = Date.now();
+    urlCheck();
+    const wait = ms => new Promise(r => setTimeout(r, Math.max(1, ms)));
+    const same = (a, b) => JSON.stringify(Object.entries(a).map(([k, v]) => [k, v.value])) === JSON.stringify(Object.entries(b).map(([k, v]) => [k, v.value]));
+    // quiet for settleMs, or (a page that never goes quiet: a ticking clock, a spinner) two reads settleMs apart agree,
+    // with the address unchanged for settleMs; at most settleMaxMs
+    let values = null, url = location.href, prev = null, prevUrl = "";
+    for (;;) {
+      urlCheck();
+      url = location.href;
+      if (quietFor() >= settle) { values = readNow(specs); break; }
+      const cur = readNow(specs);
+      if (prev && prevUrl === url && Date.now() - urlAt >= settle && same(prev, cur)) { values = cur; break; }
+      prev = cur; prevUrl = url;
+      const left = max - (Date.now() - t0);
+      if (left <= 0) break;
+      await wait(Math.min(settle, left));
+    }
+    urlCheck();
+    if (!values || location.href !== url) return { values: {}, url: location.href, title: document.title, unsettled: true };
+    if (opts.watch) watch = { specs, opts, sent: JSON.stringify(Object.fromEntries(Object.entries(values).map(([k, v]) => [k, v.value]))) };
+    return { values, url, title: document.title, unsettled: false };
   }
 
   // ---------------- on-page UI (in a shadow root, so the page's styles don't touch it) ----------------
@@ -332,5 +416,5 @@
     }
   }
 
-  window.__pageVars = { save, readAll, toast, _test: { chainOf, resolve, captionOf, byCaption, read, valueOf } };
+  window.__pageVars = { v: VER, stop: stopWatching, save, readAll, readNow, toast, _test: { chainOf, resolve, captionOf, byCaption, read, valueOf, isShown, quietFor } };
 })();

@@ -41,6 +41,9 @@
   if (inTab) { document.body.classList.add("tab"); $("openTab").hidden = true; $("tabPage").hidden = true; }
   let settings = TaskTimers.normSettings();
   let pvars = PageVars.normalize();              // page variables: {{name}} in a title shows its value
+  let vconfirm = { at: 0, ids: {} };             // what the last read confirmed on the tab you're working in (see vars-background.js)
+  // the variables with what is confirmed now: a value counts as current only while confirmed
+  const vstore = () => Object.assign({}, pvars, { confirm: vconfirm });
   let goPending = null;                          // { id, until }: show this task once the page switch settles
 
   const el = (tag, cls, text) => {
@@ -53,7 +56,7 @@
   function titleInto(t, text) {
     t.replaceChildren();
     if (!PageVars.hasTokens(text)) { t.textContent = text; return t; }
-    for (const seg of PageVars.segments(text, pvars)) {
+    for (const seg of PageVars.segments(text, vstore())) {
       if (seg.text !== undefined) { t.append(seg.text); continue; }
       const shown = seg.state === "live" || seg.state === "old" || seg.state === "clock" ? seg.value : seg.raw;
       const c = el("span", "pv " + seg.state, shown);
@@ -749,22 +752,31 @@
   }
 
   // Copies a task and everything under it as plain text (see TaskStore.outlineText).
-  // Copies with each {{name}} filled in from the page (read again first, briefly, so the value is fresh).
+  // Copies with each {{name}} filled in from the page. The page you're on is read again first, and only values that this
+  // new read confirmed are filled in (a value that isn't confirmed stays as {{name}}, unless Settings say to use the last one seen).
   async function copyItem(n) {
     const f = TaskStore.find(doc, n.id);
     if (!f) return;
     let text = TaskStore.outlineText(f.node, settings.copyMarks);
-    let filled = null;
+    let filled = null, fresh = vstore();
     if (PageVars.hasTokens(text)) {
-      if (PageVars.hasVars(text)) await readVars(1200);
-      filled = PageVars.fill(text, pvars);
+      if (PageVars.hasVars(text)) {
+        const asked = Date.now();
+        await readVars(pvars.read.copyWaitMs);
+        pvars = await PageVars.load();
+        const c = await PageVars.loadConfirm();
+        vconfirm = c;
+        fresh = Object.assign({}, pvars, { confirm: c.at >= asked ? c : { at: 0, ids: {} } });   // only a read made after the click counts
+      }
+      filled = PageVars.fill(text, fresh);
       text = filled.text;
     }
     try {
       await navigator.clipboard.writeText(text).catch(err => { if (!copyOldWay(text)) throw err; });
       const lines = text.split("\n").length;
       const list = a => a.map(x => `{{${x}}}`).join(", ");
-      toast(`Copied "${short(PageVars.fill(f.node.title, pvars).text.split("\n")[0])}"` + (lines > 1 ? ` (${lines} lines)` : "") +
+      toast(`Copied "${short(PageVars.fill(f.node.title, fresh).text.split("\n")[0])}"` + (lines > 1 ? ` (${lines} lines)` : "") +
+        (filled && filled.unconfirmed.length ? `. ${list(filled.unconfirmed)} couldn't be confirmed on the page you're on, so I left ${filled.unconfirmed.length > 1 ? "them" : "it"} as written` : "") +
         (filled && filled.missing.length ? `. No value for ${list(filled.missing)}, left as it is` : "") +
         (filled && filled.old.length ? `. Used the last value seen for ${list(filled.old)} (its page isn't open)` : ""));
     } catch (err) {
@@ -1680,7 +1692,25 @@
     return look(doc.tasks);
   };
   // While this view is on screen and a task uses a variable, keep the values fresh (pages change without reloading).
-  setInterval(() => { if (document.visibilityState === "visible" && pvars.vars.length && usesVars()) readVars(); }, 10000);
+  let pollTimer = 0;
+  function startPolling() {
+    clearInterval(pollTimer);
+    pollTimer = setInterval(() => { if (document.visibilityState === "visible" && pvars.vars.length && usesVars()) readVars(); }, pvars.read.pollSec * 1000);
+  }
+  startPolling();
+  // A confirmed value goes back to unconfirmed when it gets too old: redraw then.
+  let expiryTimer = 0, confirmSig = "";
+  function takeConfirm(c) {
+    vconfirm = c || { at: 0, ids: {} };
+    const live = vconfirm.at && Date.now() - vconfirm.at <= pvars.read.liveForSec * 1000;
+    const sig = JSON.stringify([live ? vconfirm.ids : {}, pvars.vars.map(v => v.value)]);
+    if (sig !== confirmSig) { confirmSig = sig; redraw(); if ($("varDialog").open && !(document.activeElement && document.activeElement.closest && document.activeElement.closest(".pe"))) drawVarDialog(); }
+    clearTimeout(expiryTimer);
+    if (live) expiryTimer = setTimeout(() => takeConfirm(vconfirm), vconfirm.at + pvars.read.liveForSec * 1000 - Date.now() + 1);
+  }
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "session" && changes[PageVars.CONFIRM_KEY]) takeConfirm(changes[PageVars.CONFIRM_KEY].newValue);
+  });
   addEventListener("focus", () => { if (pvars.vars.length && usesVars()) readVars(); });
   // Built-in date / time variables: redraw when the minute changes, if a task uses one.
   let shownMinute = Math.floor(Date.now() / 60000);
@@ -1693,7 +1723,10 @@
     if ($("varDialog").open) drawClock();
   }, 2000);
   PageVars.onChange(s => {
+    const pollWas = pvars.read.pollSec;
     pvars = s; redraw();
+    confirmSig = JSON.stringify([vconfirm.ids, pvars.vars.map(v => v.value)]);
+    if (s.read.pollSec !== pollWas) startPolling();
     // don't rebuild the dialog under someone typing in a part editor
     if ($("varDialog").open && !(document.activeElement && document.activeElement.closest && document.activeElement.closest(".pe"))) drawVarDialog();
   });
@@ -1729,6 +1762,28 @@
     await PageVars.mutate(s => { s.clock = PageVars.normClock(clock); });
     toast("Saved the date and time settings.");
   }
+  // Reading the page: every timing and rule is a setting (PageVars.READ_DEFAULTS has the defaults).
+  const READ_NUMS = ["liveForSec", "pollSec", "settleMs", "settleMaxMs", "copyWaitMs"];
+  function drawReadSettings() {
+    const r = pvars.read;
+    $("readSource").value = r.source;
+    $("readVisible").checked = r.visibleOnly;
+    $("readShowOld").checked = r.showOld;
+    for (const k of READ_NUMS) {
+      const i = $("read_" + k);
+      i.value = r[k];
+      [i.min, i.max] = PageVars.READ_LIMITS[k];
+    }
+  }
+  async function saveRead() {
+    const read = { source: $("readSource").value, visibleOnly: $("readVisible").checked, showOld: $("readShowOld").checked };
+    for (const k of READ_NUMS) read[k] = Number($("read_" + k).value);
+    await PageVars.mutate(s => { s.read = PageVars.normRead(read); });
+    drawReadSettings();
+    toast("Saved how pages are read.");
+  }
+  ["readSource", "readVisible", "readShowOld", ...READ_NUMS.map(k => "read_" + k)].forEach(id => { $(id).onchange = saveRead; });
+  $("readReset").onclick = async () => { await PageVars.mutate(s => { s.read = PageVars.normRead(); }); drawReadSettings(); toast("Back to the safe settings for reading pages."); };
   $("clockZone").onchange = saveClock;
   ["date", "time", "now"].forEach(k => { $("clockFmt_" + k).onchange = saveClock; });
   $("clockReset").onclick = async () => { await PageVars.mutate(s => { s.clock = PageVars.normClock(); }); drawClockSettings(); toast("Back to the usual formats, US Eastern time."); };
@@ -1744,7 +1799,8 @@
     }
     const now = new Date();
     for (const v of pvars.vars) {
-      const st = PageVars.state(v);
+      let st = PageVars.state(v, vstore());
+      if (st === "old" && !pvars.read.showOld) st = "unconfirmed";
       const li = el("li");
       const main = el("div", "vmain");
       const nm = el("button", "vname", `{{${v.name}}}`);
@@ -1754,11 +1810,12 @@
         toast(`Copied {{${v.name}}}: paste it into a task`);
       };
       const shownPart = v.part && v.value ? PageVars.applyPart(v.value, v.part) : null;
-      const val = el("div", "vval " + st, st === "none" ? "No value yet" : shownPart ? (shownPart.text || "(the part isn't in the value now)") : v.value);
+      const val = el("div", "vval " + st, st === "none" ? "No value yet" : st === "unconfirmed" ? `Not confirmed on the page you're on (last seen: ${v.value})`
+        : shownPart ? (shownPart.text || "(the part isn't in the value now)") : v.value);
       if (shownPart) val.title = `Part: ${v.part}\nWhole value: ${v.value}`;
       const where = v.seenTitle || v.title || v.host;
       const info = el("div", "vinfo", st === "live" ? `Live from ${where}` :
-        st === "old" ? `Last seen ${PageVars.ago(v.seenAt, now)} on ${where}` + (v.blocked ? ` · Chrome doesn't let me read ${v.host}` : " · page not open") :
+        st === "old" || st === "unconfirmed" ? `Last seen ${PageVars.ago(v.seenAt, now)} on ${where}` + (v.blocked ? ` · Chrome doesn't let me read ${v.host}` : " · page not open") :
         `From ${v.title || v.host}` + (v.blocked ? ` · Chrome doesn't let me read ${v.host}` : ""));
       info.title = v.url;
       main.append(nm, val, info);
@@ -1785,6 +1842,7 @@
     pvars = await PageVars.load();
     drawVarDialog();
     drawClockSettings();
+    drawReadSettings();
     $("varDialog").showModal();
     readVars();
   }
@@ -1817,6 +1875,8 @@
   TaskStore.onChange(render);
   (async () => {
     pvars = await PageVars.load();
+    startPolling();
+    vconfirm = await PageVars.loadConfirm();
     settings = await TaskTimers.loadSettings();
     const d = await chrome.storage.local.get("tasksShowDone");
     if (d.tasksShowDone === false) showDone = false;

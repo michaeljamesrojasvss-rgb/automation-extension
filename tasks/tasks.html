@@ -215,6 +215,12 @@
   #varDialog .frow input{font-family:ui-monospace,monospace;font-size:12px}
   #varDialog details{margin:4px 0 8px}
   #varDialog summary{cursor:pointer;color:var(--accent);font-size:12px}
+  .pv.unconfirmed{background:#fff4d6;color:#8a6100;box-shadow:inset 0 -1px 0 #f0d58a;font-family:ui-monospace,monospace;font-size:12px}
+  .vval.unconfirmed{color:#8a6100}
+  #varDialog .frow input[type=number]{flex:0 0 72px}
+  #varDialog .frow input[type=checkbox]{flex:none;margin:0}
+  #varDialog .frow.check span,#varDialog .frow span.after{flex:1;color:#555}
+  #varDialog .frow span.lead{flex:0 0 86px}
   .pv.nomatch{background:#fff4d6;color:#8a6100;box-shadow:inset 0 -1px 0 #f0d58a;font-family:ui-monospace,monospace;font-size:12px}
   .pe{margin-top:6px;padding:6px 8px;border:1px solid var(--line);border-radius:4px;background:#fafbfc}
   .pe-row{display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin:3px 0}
@@ -294,7 +300,7 @@
     <b>N/A:</b> ⋯ → Mark as N/A (or <kbd>Shift+Space</kbd>) marks a task as not needed without deleting it: it isn't counted, and its sub-tasks fold away. <b>Conditions:</b> right-click → Make it a condition; it then shows <b>✓ Yes</b> (its steps apply) and <b>N/A</b> (skip the whole branch). Saved in templates too.<br>
     <b>Parents:</b> when the last open sub-task is done (or N/A), its parent is marked done too; re-open a sub-task and the parent opens again. Turn this off in ⚙ Settings.<br>
     <b>Lines and notes:</b> <kbd>Shift+Enter</kbd> starts a new line while typing. Right-click → Turn into a note (<kbd>Alt+N</kbd>) makes a plain bullet: no tick box, not counted. ⧉ (<kbd>Ctrl+C</kbd>) copies an item with everything under it as text.<br>
-    <b>Page variables:</b> right-click part of any web page → Save as a {{variable}} for Tasks…, name it (say <i>WO number</i>), then write <code>{{WO number}}</code> in a task. The task shows the value from the open page (grey if its page isn't open: the last value seen), and ⧉ copies it filled in. <b>{{ }}</b> at the top lists them to rename or delete. Built in, no page needed: <code>{{DATE}}</code> 12/27/2026, <code>{{TIME}}</code>, <code>{{NOW}}</code> 2026-12-27 09:07 AM EST, any format like <code>{{NOW:YYYY-MM-DD hh:mm A}}</code>, another zone like <code>{{NOW @PH}}</code>, <code>{{DATE+1}}</code> for tomorrow; the default zone and formats are under {{ }}.<br>
+    <b>Page variables:</b> right-click part of any web page → Save as a {{variable}} for Tasks…, name it (say <i>WO number</i>), then write <code>{{WO number}}</code> in a task. The task shows the value from the tab you're working in, in blue, only while a read in the last few seconds confirmed it (otherwise it shows {{WO number}} in yellow: hover to see why), and ⧉ reads the page again and copies it filled in. <b>{{ }}</b> at the top lists them to rename or delete. Built in, no page needed: <code>{{DATE}}</code> 12/27/2026, <code>{{TIME}}</code>, <code>{{NOW}}</code> 2026-12-27 09:07 AM EST, any format like <code>{{NOW:YYYY-MM-DD hh:mm A}}</code>, another zone like <code>{{NOW @PH}}</code>, <code>{{DATE+1}}</code> for tomorrow; the default zone and formats are under {{ }}.<br>
     <b>Priority:</b> right-click → Priority, or <kbd>Alt+1</kbd> <kbd>Alt+2</kbd> <kbd>Alt+3</kbd> (<kbd>Alt+0</kbd> none) colours the task; the levels and colours are in ⚙ Settings.<br>
     <b>Timers:</b> ⏱ on a task starts one (quick lengths, any length, or a time like 3:30 pm); it counts down on the row. When it's due you get a notification with two snooze buttons, or Done and Snooze… (choose in ⚙ Settings), and <b>Up next</b> lists overdue timers first. Plan a timer (⏱ → Plan a timer) to have it start by itself when the task above is done or N/A - saved with templates.<br>
     <b>Recurring:</b> ⏱ → <b>↻ Repeat</b> (say how often, like 15) makes a task recurring: ticking it finishes this round only - the task stays open, its sub-tasks open again, and its timer starts again from the tick. ↻ shows on the row; click it to change how often, stop repeating, or mark it <b>Done for good</b>. Undo right after a tick puts it back.<br>
@@ -410,9 +416,22 @@
   </dialog>
   <dialog id="varDialog">
     <h3>Page variables</h3>
-    <p class="hint">Built-in ones like <code>{{DATE}}</code> and <code>{{NOW}}</code> are at the bottom. Right-click anything on a web page → <b>Save as a {{variable}} for Tasks…</b> and give it a name. Then write <code>{{name}}</code> in a task: the task shows the value from the page, and ⧉ copies the text with the value filled in. Blue = read from an open tab now, grey = the last value seen (its page isn't open), yellow = no value yet, green = the date or time. <b>Part…</b> keeps only part of a value (say just the time out of "Service Date: 12/22/2026 9:15 AM EST"); a task can also ask inline, like <code>{{Service:words 4-5}}</code>.</p>
+    <p class="hint">Built-in ones like <code>{{DATE}}</code> and <code>{{NOW}}</code> are at the bottom. Right-click anything on a web page → <b>Save as a {{variable}} for Tasks…</b> and give it a name. Then write <code>{{name}}</code> in a task: the task shows the value from the page, and ⧉ copies the text with the value filled in. Blue = just read from the tab you're working in, yellow = no value, or not confirmed on the page you're on (hover to see why), green = the date or time. <b>Part…</b> keeps only part of a value (say just the time out of "Service Date: 12/22/2026 9:15 AM EST"); a task can also ask inline, like <code>{{Service:words 4-5}}</code>.</p>
     <h4>Saved from pages</h4>
     <ul id="varList"></ul>
+    <details>
+      <summary>Reading the page…</summary>
+      <label class="frow"><span class="lead">Read from</span><select id="readSource"><option value="working">Only the tab I'm working in</option><option value="any">Any open tab on that site</option></select></label>
+      <label class="frow check"><input id="readVisible" type="checkbox"><span>Only read what is shown on the page (Salesforce keeps earlier records hidden on the page)</span></label>
+      <label class="frow check"><input id="readShowOld" type="checkbox"><span>When a value can't be confirmed, show and copy the last one seen (grey). Off: it stays as {{name}}.</span></label>
+      <label class="frow"><span class="lead">Current for</span><input id="read_liveForSec" type="number" step="1"> <span class="after">seconds after a read confirms it</span></label>
+      <label class="frow"><span class="lead">Read every</span><input id="read_pollSec" type="number" step="1"> <span class="after">seconds while Tasks shows a variable</span></label>
+      <label class="frow"><span class="lead">Wait for</span><input id="read_settleMs" type="number" step="50"> <span class="after">ms of no page changes before reading</span></label>
+      <label class="frow"><span class="lead">Wait at most</span><input id="read_settleMaxMs" type="number" step="100"> <span class="after">ms for the page to settle</span></label>
+      <label class="frow"><span class="lead">Copy waits</span><input id="read_copyWaitMs" type="number" step="100"> <span class="after">ms for a fresh read</span></label>
+      <p class="hint">Blue means: read from the tab you're working in, after the page stopped changing, in the last few seconds. Anything else is never shown as current.</p>
+      <button id="readReset" class="small">Back to the safe settings</button>
+    </details>
     <h4>Built in: the date and time</h4>
     <p class="hint">Always there, no page needed. Click one to copy it. Copy fills in the time you copy; the task shows the time now.</p>
     <ul id="clockList"></ul>

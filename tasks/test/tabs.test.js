@@ -48,6 +48,7 @@ test("templates keep tabs in steps", () => {
 
 test("page variables fill around tabs", () => {
   const store = PV.normalize({ vars: [{ name: "WO", value: "8841", url: "https://x.test/a", seenAt: new Date().toISOString(), live: true }] });
+  store.confirm = { at: Date.now(), ids: { [store.vars[0].id]: "8841" } };   // just confirmed on the page you're on
   const out = PV.fill("WO:\t{{WO}}\tdone", store);
   assert.equal(out.text, "WO:\t8841\tdone");
 });
