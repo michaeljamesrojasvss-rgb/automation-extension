@@ -378,6 +378,7 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
     out.closedShown = whole(out.closedShown, DEFAULT_SETTINGS.closedShown, 5, 5000);
     out.archiveDays = whole(out.archiveDays, DEFAULT_SETTINGS.archiveDays, 0, 36500);
     out.historyKeep = whole(out.historyKeep, DEFAULT_SETTINGS.historyKeep, 0, 100000);
+    if (globalThis.TaskSearch) Object.assign(out, globalThis.TaskSearch.norm(out));   // the search box's settings (search.js)
     const seen = new Set();
     const levels = Array.isArray(out.priorities) ? out.priorities : DEFAULT_PRIORITIES;
     out.priorities = levels.filter(l => l && typeof l === "object" && String(l.id ?? "").trim() && String(l.name ?? "").trim())

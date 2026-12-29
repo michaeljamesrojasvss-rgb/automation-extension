@@ -276,6 +276,15 @@
   #linkDialog footer button{font-size:12px;padding:4px 10px;cursor:pointer;border:1px solid #bbb;background:#f3f3f3;border-radius:3px}
   #linkDialog footer .primary{background:var(--accent);color:#fff;border-color:var(--accent)}
   #linkDialog footer .primary:disabled{opacity:.5;cursor:default}
+  /* search box (search.js): always the same height, the count sits inside it, so typing never moves the list */
+  #searchBar{position:relative;margin-bottom:8px}
+  #search{width:100%;box-sizing:border-box;padding:5px 78px 5px 8px;font:inherit;border:1px solid #bbb;border-radius:3px;line-height:18px}
+  #search:focus{outline:2px solid var(--accent);outline-offset:-1px;border-color:var(--accent)}
+  #searchBar.on #search{border-color:var(--accent);background:#f6fafe}
+  #searchCount{position:absolute;right:26px;top:0;bottom:0;display:flex;align-items:center;font-size:11px;color:var(--muted);pointer-events:none;white-space:nowrap}
+  #searchCount.none{color:#b71c1c}
+  .title mark,.ntitle mark{background:#ffe680;color:inherit;border-radius:2px;padding:0}
+  li.empty .searchAll{margin-left:6px;font-size:12px;padding:2px 8px;cursor:pointer;border:1px solid var(--accent);color:var(--accent);background:#fff;border-radius:3px}
   [hidden]{display:none!important}
 </style></head>
 <body>
@@ -294,6 +303,8 @@
     <button id="tabAll" class="on">All</button>
     <button id="tabNext">Up next</button>
   </nav>
+  <div id="searchBar"><input id="search" type="search" placeholder="Search" autocomplete="off" spellcheck="false" title="Shows only the tasks in this view that match, with the tasks they're in. Both words: wo 1234 · exact: &quot;ry ti&quot; · leave out: -done · either: a OR b · Esc clears it"><span id="searchCount"></span></div>
+  <script src="first-paint-search.js"></script>
   <div id="crumbs" hidden></div>
   <div id="focusHead" hidden></div>
   <div id="pageEmpty" hidden>
@@ -320,6 +331,7 @@
   <div id="help" hidden>
     <b>Auto-hide:</b> on web pages, rest the mouse on the <b>Tasks</b> tab at the edge to slide this out; it hides when you move away, but not while you're typing. <b>📌 Pin</b> keeps it open in the side panel, <b>Unpin</b> goes back. Side and sites are in ⚙ Settings.<br>
     <b>Pop-up:</b> press <kbd id="helpModalKeys">Ctrl+Alt</kbd> (the keys together, then let go; or hold them, if you chose that) to show Tasks over the page you're on; Esc, a click outside or the same keys close it. The keys, how it opens, size and look are in ⚙ Settings.<br>
+    <b>Search:</b> type in the box at the top (or press <kbd id="helpSearchKey">Ctrl+F</kbd>) to show only the tasks in the view you're on that match, with the tasks they sit in; matches are highlighted. <code>wo 1234</code> both words · <code>"ry ti"</code> exactly that · <code>-done</code> leaves out · <code>a OR b</code> either. ▸ on a match shows the rest of its sub-tasks. <kbd>Enter</kbd> or <kbd>↓</kbd> goes to the first match, <kbd>Esc</kbd> clears it. Settings are in ⚙.<br>
     <b>Focus:</b> ⋯ → Focus on this task (or <kbd>Alt+→</kbd>) shows just that task and its sub-tasks; the path at the top or ← (<kbd>Alt+←</kbd>) goes back up.<br>
     <b>Pages:</b> right-click a task → Connect to this page. When you open that page, the side panel switches to <b>This page</b> and shows that task; 🔗 opens the page.<br>
     <b>N/A:</b> ⋯ → Mark as N/A (or <kbd>Shift+Space</kbd>) marks a task as not needed without deleting it: it isn't counted, and its sub-tasks fold away. <b>Conditions:</b> right-click → Make it a condition; it then shows <b>✓ Yes</b> (its steps apply) and <b>N/A</b> (skip the whole branch). Saved in templates too.<br>
@@ -362,6 +374,15 @@
     <label class="frow"><input id="setFold" type="checkbox"> Fold a task's sub-tasks away when it's marked done</label>
     <label class="frow"><input id="setParentDone" type="checkbox"> Mark a task done when all its sub-tasks are done or N/A</label>
     <label class="frow"><input id="setCopyMarks" type="checkbox"> Copy (⧉) includes [x] / [ ] / [N/A] marks</label>
+    <h4>Search</h4>
+    <label class="frow"><input id="setSearchOn" type="checkbox"> Show the search box</label>
+    <label class="frow">Shortcut to search <input id="setSearchKey" type="text" placeholder="no key" spellcheck="false" autocomplete="off" title="Click here and press the keys, like Ctrl+F or /. Backspace = no shortcut."></label>
+    <label class="frow">Words match <select id="setSearchWords"><option value="anywhere">Anywhere in the text (34 finds WO 1234)</option><option value="start">Only from the start of a word, like Workflowy</option></select></label>
+    <label class="frow">Under a match, show <select id="setSearchKids"><option value="matching">Only sub-tasks that match too, like Workflowy (▸ shows the rest)</option><option value="all">All its sub-tasks</option></select></label>
+    <label class="frow"><input id="setSearchClosed" type="checkbox"> Search closed tasks (done or N/A) too</label>
+    <label class="frow"><input id="setSearchLinks" type="checkbox"> Search the tasks' page addresses too</label>
+    <label class="frow"><input id="setSearchMark" type="checkbox"> Highlight what matched</label>
+    <label class="frow">Search <input id="setSearchDelay" type="number" min="0" max="2000" step="10"> ms after the last key (higher = smoother typing in a very big list)</label>
     <h4>Keeping the list quick</h4>
     <label class="frow">Show closed tasks <input id="setClosedShown" type="number" min="5" max="5000" step="5"> at a time</label>
     <label class="frow">Archive closed tasks after <input id="setArchiveDays" type="number" min="0" max="36500"> days (0 = never)</label>
@@ -490,6 +511,7 @@
   <div id="undo" hidden><span></span><button>Undo</button></div>
   <script src="tasks-store.js"></script>
   <script src="templates-store.js"></script>
+  <script src="search.js"></script>
   <script src="timers.js"></script>
   <script src="acts-place.js"></script>
   <script src="edge-config.js"></script>

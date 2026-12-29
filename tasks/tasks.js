@@ -77,6 +77,98 @@
   const pageIsWeb = () => !!TaskStore.cleanUrl(page.url);
   const linkOpts = () => TaskTimers.linkOpts(settings);      // the page-link matching settings
 
+  // ---------------- search (like Workflowy's, see search.js) ----------------
+  // While something is typed in the box, the view shows only the tasks that match and the tasks they sit in.
+  // filt: what the last drawing showed ({ hit, path, show, count }), null when not searching.
+  // searchOpen / searchFold: ▸/▾ pressed during this search (shown in full / folded away); the tasks themselves don't change.
+  let query = "", parsedQ = null, filt = null, searchSig = "", searchTimer = 0;
+  const searchOpen = new Set(), searchFold = new Set();
+  const searchText = n => {
+    if (!settings.searchLinks) return n.title;
+    const lk = TaskStore.linkOf(n);
+    return lk ? n.title + "\n" + lk.id + (lk.label ? " " + lk.label : "") : n.title;
+  };
+  const searchKeep = n => settings.searchClosed || !(n.done || n.cancelled);
+  const searchWith = () => ({ words: settings.searchWords, kids: settings.searchKids, keep: searchKeep });
+  // Are this task's sub-tasks shown? free: drawn in full under a task opened with ▸ during the search.
+  function kidsOpen(n, free) {
+    if (!filt || free) return !n.collapsed;
+    if (searchFold.has(n.id)) return false;
+    if (searchOpen.has(n.id) || filt.path.has(n.id)) return true;
+    return settings.searchKids === "all" && !n.collapsed;
+  }
+  // ▸/▾: during a search it only changes what this search shows; otherwise it folds the task as always.
+  function toggleKids(n, free) {
+    if (!filt || free) return toggleCollapsed(n);
+    if (kidsOpen(n, false)) { searchFold.add(n.id); searchOpen.delete(n.id); }
+    else { searchOpen.add(n.id); searchFold.delete(n.id); }
+    redraw();
+  }
+  // Highlights what matched in a drawn title (each piece of text on its own, so page-variable values keep their colour).
+  function markInto(t) {
+    if (!parsedQ || !settings.searchMark) return t;
+    const walker = document.createTreeWalker(t, NodeFilter.SHOW_TEXT);
+    const texts = [];
+    while (walker.nextNode()) texts.push(walker.currentNode);
+    for (const tn of texts) {
+      const rs = TaskSearch.ranges(tn.data, parsedQ, settings.searchWords);
+      if (!rs.length) continue;
+      const frag = document.createDocumentFragment();
+      let at = 0;
+      for (const [a, b] of rs) {
+        if (a > at) frag.append(tn.data.slice(at, a));
+        frag.append(el("mark", "", tn.data.slice(a, b)));
+        at = b;
+      }
+      if (at < tn.data.length) frag.append(tn.data.slice(at));
+      tn.replaceWith(frag);
+    }
+    return t;
+  }
+  function searchPlaceholder(node) {
+    const key = settings.searchKey ? ` (${settings.searchKey})` : "";
+    const where = mode === "next" ? "Up next" : node ? `in "${short(node.title.split("\n")[0])}"` : mode === "page" ? "this page's task" : "all tasks";
+    return `Search ${where}${key}`;
+  }
+  function drawSearch(node, count) {
+    const bar = $("searchBar"), on = settings.searchOn;
+    bar.hidden = !on;
+    try { localStorage.setItem(globalThis.TASKS_SEARCH_OFF_KEY || "tasksSearchOff", on ? "0" : "1"); } catch { /* full or off */ }
+    $("search").placeholder = searchPlaceholder(node);
+    bar.classList.toggle("on", !!parsedQ);
+    const c = $("searchCount");
+    c.textContent = parsedQ ? (count ? `${count} found` : "none here") : "";
+    c.classList.toggle("none", !!parsedQ && !count);
+    $("helpSearchKey").textContent = settings.searchKey || "no shortcut set";
+  }
+  // Runs the search on what is typed now (right away, not after the pause).
+  function applySearch() {
+    clearTimeout(searchTimer);
+    const v = settings.searchOn ? $("search").value : "";
+    if (v === query) return;
+    const was = !!parsedQ;
+    query = v;
+    parsedQ = TaskSearch.parse(v);
+    searchSig = parsedQ ? JSON.stringify([v, settings.searchWords, settings.searchMark]) : "";
+    searchOpen.clear(); searchFold.clear();
+    openLimit = FIRST_PAINT.tasks;               // like at opening: the first results at once, the rest over the next frames
+    redraw();
+    if (was && !parsedQ && focusId) {             // back to the full view: keep the task you were on in sight
+      const r = rowOf(focusId);
+      if (r) r.scrollIntoView({ block: "center" });
+    }
+  }
+  const noMatch = node => {
+    const li = el("li", "empty", `No task here matches "${query.trim()}".`);
+    if (node || mode === "page") {
+      const b = el("button", "searchAll", "Search all tasks");
+      b.title = "Keep this search and look in every task";
+      b.onclick = () => { mode = "all"; zoomTo(""); };
+      li.append(b);
+    }
+    return li;
+  };
+
   // ---------------- views and focus ----------------
   // Keeps the view state valid after the tasks or the page changed.
   function reconcile() {
@@ -292,32 +384,43 @@
     while (cur) { const next = cur.nextSibling; cur.remove(); cur = next; }
   }
   // A task's sub-tasks (and the new-task box among them) as list items.
-  function itemsOf(list, underNA = false) {
+  // free: under a task opened with ▸ during a search (shown in full, not filtered).
+  function itemsOf(list, underNA = false, free = false) {
     const out = [];
     for (const n of list) {
-      out.push(nodeEl(n, underNA));
+      if (filt && !free && !filt.show.has(n.id)) continue;
+      out.push(nodeEl(n, underNA, free));
       if (composer && composer.mode === "after" && composer.anchorId === n.id) out.push(composerEl());
     }
     return out;
   }
 
-  function nodeEl(n, underNA = false) {
-    const sig = rowSig(n, underNA);
+  function nodeEl(n, underNA = false, free = false) {
+    const open = kidsOpen(n, free);
+    // ▸/▾ as shown (a search can show sub-tasks of a folded task); the same as before when not searching, so
+    // starting or ending a search doesn't rebuild rows. The highlight is put in the kept row below, not rebuilt.
+    const sig = rowSig(n, underNA) + "|" + (free ? "f" : "") + (open ? "o" : "c");
     let e = rowCache.get(n.id);
     if (!e || e.sig !== sig) {
       const li = e ? e.li : el("li");
       li.className = "node" + (n.done ? " done" : "") + (n.cancelled ? " na" : "") + (n.note ? " note" : "") + (underNA ? " under-na" : "");
-      const row = rowEl(n);
+      const row = rowEl(n, free, open);
       if (e) li.replaceChild(row, e.row); else li.append(row);
-      e = { sig, li, row, ul: e ? e.ul : null };
+      e = { sig, li, row, ul: e ? e.ul : null, mark: "" };
       rowCache.set(n.id, e);
     }
+    const mark = filt && settings.searchMark && filt.hit.has(n.id) ? searchSig : "";
+    if (e.mark !== mark) {                       // highlight what matched (or take it off) in the kept row's title
+      const t = e.row.querySelector(":scope > .title");
+      if (t && !t.isContentEditable) { titleInto(t, n.title); if (mark) markInto(t); }
+      e.mark = mark;
+    }
     e.gen = drawGen;
-    const showKids = n.children.length && !n.collapsed;
+    const showKids = n.children.length && open;
     const composeHere = composer && composer.mode === "child" && composer.anchorId === n.id;
     if (showKids || composeHere) {
       if (!e.ul) { e.ul = el("ul", "kids"); e.li.append(e.ul); }
-      const want = showKids ? itemsOf(n.children, underNA || n.cancelled) : [];
+      const want = showKids ? itemsOf(n.children, underNA || n.cancelled, free || (!!filt && searchOpen.has(n.id))) : [];
       if (composeHere) want.push(composerEl());
       syncList(e.ul, want);
     } else if (e.ul) { e.ul.remove(); e.ul = null; }
@@ -325,9 +428,10 @@
   }
 
   // One task's row (not its sub-tasks). Its buttons look the task up again when used, so a kept row acts on the newest copy.
-  function rowEl(n) {
+  function rowEl(n, free = false, open = !n.collapsed) {
     const row = el("div", "row");
     row.dataset.id = n.id;
+    if (free) row.dataset.free = "1";
     row.tabIndex = 0;
     paintPriority(row, n);
 
@@ -338,9 +442,9 @@
     handle.ondragend = endDrag;
 
     const kids = n.children.length;
-    const tog = el("button", "tog", kids ? (n.collapsed ? "▸" : "▾") : "");
+    const tog = el("button", "tog", kids ? (open ? "▾" : "▸") : "");
     tog.tabIndex = -1;
-    if (kids) { tog.title = n.collapsed ? "Show sub-tasks" : "Hide sub-tasks"; tog.onclick = () => toggleCollapsed(live(n)); }
+    if (kids) { tog.title = open ? "Hide sub-tasks" : "Show sub-tasks"; tog.onclick = () => toggleKids(live(n), free); }
     else tog.disabled = true;
 
     const title = titleInto(el("span", "title"), n.title);
@@ -525,12 +629,14 @@
     const rowFocused = mayFocus && !!(document.activeElement && document.activeElement.closest && document.activeElement.closest(".row"));
 
     drawTabs();
+    if (!settings.searchOn && query) { $("search").value = ""; query = ""; parsedQ = null; searchSig = ""; }
+    filt = null;
     const next = mode === "next";
     $("upnext").hidden = !next;
     $("lists").hidden = next;
     if (next) {
       ["crumbs", "focusHead", "pageEmpty", "add"].forEach(id => { $(id).hidden = true; });
-      drawUpNext();
+      drawSearch(null, drawUpNext());
       tellPainted();
       return;
     }
@@ -552,6 +658,8 @@
     // what every row depends on besides its task: when it changes, every row is drawn again
     const epoch = JSON.stringify(settings);
     if (epoch !== cacheEpoch) { cacheEpoch = epoch; rowCache.clear(); }
+    if (parsedQ && !pageEmpty) filt = TaskSearch.filter(node ? node.children : doc.tasks, parsedQ, searchText, searchWith());
+    drawSearch(node, filt ? filt.count : 0);
     // values count as current only for a while after they were confirmed, and times like "seen 5 min ago" move on
     const confirmLive = !!vconfirm.at && Date.now() - vconfirm.at <= PageVars.normRead(pvars.read).liveForSec * 1000;
     varsSig = JSON.stringify([pvars, vconfirm, confirmLive, Math.floor(Date.now() / 60000)]);
@@ -561,18 +669,23 @@
       // focused: its sub-tasks in their own order, done ones in place
       const underNA = TaskStore.pathTo(doc, node.id).some(p => p.cancelled);
       wantOpen = itemsOf(node.children, underNA);
-      if (!node.children.length && !composer) wantOpen.push(el("li", "empty", "No sub-tasks yet."));
+      if (filt && !filt.count) wantOpen.push(noMatch(node));
+      else if (!node.children.length && !composer) wantOpen.push(el("li", "empty", "No sub-tasks yet."));
       $("doneHead").hidden = ulDone.hidden = true;
     } else if (pageEmpty) {
       $("doneHead").hidden = ulDone.hidden = true;
     } else {
-      const { open, done } = TaskStore.split(doc);
+      const all = TaskStore.split(doc);
+      const open = filt ? all.open.filter(n => filt.show.has(n.id)) : all.open;
+      const done = filt ? all.done.filter(n => filt.show.has(n.id)) : all.done;
       const partial = openLimit < open.length;
       wantOpen = itemsOf(partial ? open.slice(0, openLimit) : open);
       if (partial) growOpen(); else openLimit = Infinity;
-      if (!open.length) wantOpen.push(el("li", "empty", done.length ? "All done." : "No tasks yet."));
+      if (filt && !filt.count) wantOpen.push(noMatch(null));
+      else if (filt && !open.length) wantOpen.push(el("li", "empty", "No open task matches. The closed ones below do."));
+      else if (!open.length) wantOpen.push(el("li", "empty", done.length ? "All done." : "No tasks yet."));
       $("doneHead").hidden = !done.length;
-      $("doneHead").textContent = `${showDone ? "▾" : "▸"} Closed - done or N/A (${done.length})`;
+      $("doneHead").textContent = `${showDone ? "▾" : "▸"} Closed - done or N/A (${done.length}${filt ? " with matches" : ""})`;
       ulDone.hidden = !showDone;
       if (showDone && !partial) {                // a hidden list isn't drawn at all (nor before the open ones are all there)
         closedLimit = Math.max(closedLimit, closedPage());
@@ -592,7 +705,7 @@
     syncList(ulDone, wantDone);
     ulOpen.classList.remove("snap");
     tellPainted();
-    if (mode === "all" && !node && openLimit === Infinity && !editingId) saveSnap();
+    if (mode === "all" && !node && openLimit === Infinity && !editingId && !filt) saveSnap();
     drawArchLine(!node && !pageEmpty && (showDone || !TaskStore.split(doc).done.length));
     for (const [id, e] of rowCache) if (e.gen !== drawGen) rowCache.delete(id);
 
@@ -1031,10 +1144,11 @@
   function drawUpNext() {
     const ul = $("nextList");
     ul.replaceChildren();
-    const items = TaskTimers.list(doc);
+    const every = TaskTimers.list(doc);
+    const items = parsedQ ? every.filter(it => TaskSearch.test(TaskSearch.lower(searchText(it.node)), parsedQ, settings.searchWords)) : every;
     if (!items.length) {
-      ul.append(el("li", "empty", "No timers. Start one with a task's ⏱ button, or plan them in a template so they start by themselves."));
-      return;
+      ul.append(el("li", "empty", every.length ? `No timer's task matches "${query.trim()}".` : "No timers. Start one with a task's ⏱ button, or plan them in a template so they start by themselves."));
+      return 0;
     }
     const snoozes = TaskTimers.snoozeList(settings);
     items.forEach(it => {
@@ -1052,6 +1166,7 @@
       }
       const main = el("div", "nmain");
       const t = titleInto(el("button", "ntitle"), n.title);
+      if (parsedQ) markInto(t);
       t.title = "Show this task";
       t.onclick = () => goToTask(n.id);
       const where = it.path.slice(0, -1).map(p => p.title).join(" › ");
@@ -1082,6 +1197,7 @@
       ul.append(li);
     });
     tickClocks();
+    return items.length;
   }
 
   // Shows a task in the list: its page's view if it belongs to the open page, else All; selected.
@@ -1176,6 +1292,14 @@
     $("setClosedShown").value = settings.closedShown;
     $("setArchiveDays").value = settings.archiveDays;
     $("setHistoryKeep").value = settings.historyKeep;
+    $("setSearchOn").checked = settings.searchOn;
+    $("setSearchKey").value = settings.searchKey;
+    $("setSearchWords").value = settings.searchWords;
+    $("setSearchKids").value = settings.searchKids;
+    $("setSearchClosed").checked = settings.searchClosed;
+    $("setSearchLinks").checked = settings.searchLinks;
+    $("setSearchMark").checked = settings.searchMark;
+    $("setSearchDelay").value = settings.searchDelayMs;
     editLevels = settings.priorities.map(l => Object.assign({}, l));
     drawLevels();
     $("setQuick").value = settings.quick;
@@ -1308,6 +1432,11 @@
       if (!/^\d+$/.test(v) || +v < lo || +v > hi) { alert(`${what}: type a whole number from ${lo} to ${hi}.`); return; }
       nums[key] = +v;
     }
+    const delay = $("setSearchDelay").value.trim();
+    if (!/^\d+$/.test(delay) || +delay > TaskSearch.DELAY.max) { alert(`Search: type a whole number of ms from ${TaskSearch.DELAY.min} to ${TaskSearch.DELAY.max}.`); return; }
+    const search = { searchOn: $("setSearchOn").checked, searchKey: $("setSearchKey").value.trim(), searchWords: $("setSearchWords").value,
+      searchKids: $("setSearchKids").value, searchClosed: $("setSearchClosed").checked, searchLinks: $("setSearchLinks").checked,
+      searchMark: $("setSearchMark").checked, searchDelayMs: +delay };
     const modalNew = readModalSettings();
     if (!modalNew) return;
     const wantAll = $("setEdgeAll").checked || modalNew.allSites;
@@ -1324,7 +1453,7 @@
     const alertPos = $("setAlertPos").value, alertNow = await AlertConfig.load();
     await AlertConfig.save(alertPos === "system" ? Object.assign(alertNow, { style: "system" }) : Object.assign(alertNow, { style: "window", position: alertPos }));
     await TaskTimers.saveSettings({ quick, snoozes, alertMode, alertSnoozes, remind, foldDone: $("setFold").checked, parentDone: $("setParentDone").checked, copyMarks: $("setCopyMarks").checked,
-      linkMatch: $("setLinkMatch").value, linkIgnoreQuery: $("setLinkQuery").checked, linkIgnoreHash: !$("setLinkHash").checked, ...nums, priorities: editLevels.map(l => ({ id: l.id, name: l.name.trim(), color: l.color })) });
+      linkMatch: $("setLinkMatch").value, linkIgnoreQuery: $("setLinkQuery").checked, linkIgnoreHash: !$("setLinkHash").checked, ...nums, ...search, priorities: editLevels.map(l => ({ id: l.id, name: l.name.trim(), color: l.color })) });
   }
 
   async function applyTemplate(tpl, parentId = "") {
@@ -1460,16 +1589,18 @@
     else if (k === "ArrowLeft" && e.altKey) { e.preventDefault(); zoomOut(); }
     else if (k === "ArrowUp" && e.altKey) { e.preventDefault(); act(n, d => TaskStore.move(d, n.id, -1)); }
     else if (k === "ArrowDown" && e.altKey) { e.preventDefault(); act(n, d => TaskStore.move(d, n.id, 1)); }
-    else if (k === "ArrowUp") { if (i === 0) { e.preventDefault(); $("newTitle").focus(); } else go(rows[i - 1]); }
+    else if (k === "ArrowUp") { if (i === 0) { e.preventDefault(); (parsedQ ? $("search") : $("newTitle")).focus(); } else go(rows[i - 1]); }
     else if (k === "ArrowDown") go(rows[i + 1]);
     else if (k === "ArrowLeft") {
       e.preventDefault();
-      if (n.children.length && !n.collapsed) toggleCollapsed(n);
+      const free = e.currentTarget.dataset.free === "1";
+      if (n.children.length && kidsOpen(n, free)) toggleKids(n, free);
       else { const p = TaskStore.parentOf(doc, n.id); if (p) go(rowOf(p.id)); }
     } else if (k === "ArrowRight") {
       e.preventDefault();
-      if (n.children.length && n.collapsed) toggleCollapsed(n);
-      else if (n.children.length) go(rowOf(n.children[0].id));
+      const free = e.currentTarget.dataset.free === "1";
+      if (n.children.length && !kidsOpen(n, free)) toggleKids(n, free);
+      else if (n.children.length) go(rows[i + 1]);
     } else if (k === "Tab") {
       e.preventDefault();
       const p = TaskStore.parentOf(doc, n.id);
@@ -1713,7 +1844,11 @@
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local") return;
     if (changes[FOCUS_KEY]) takeFocusRequest(changes[FOCUS_KEY].newValue);
-    if (changes[TaskTimers.SETTINGS_KEY]) { settings = TaskTimers.normSettings(changes[TaskTimers.SETTINGS_KEY].newValue); redraw(); }
+    if (changes[TaskTimers.SETTINGS_KEY]) {
+      settings = TaskTimers.normSettings(changes[TaskTimers.SETTINGS_KEY].newValue);
+      if (parsedQ) searchSig = JSON.stringify([query, settings.searchWords, settings.searchMark]);
+      redraw();
+    }
   });
 
   // ---------------- auto-hide / pinned ----------------
@@ -2059,7 +2194,7 @@
   }
   async function openArchive() {
     arch = null; archLimit = ARCH_PAGE;
-    $("archSearch").value = "";
+    $("archSearch").value = parsedQ ? query.trim() : "";      // searching the list: the archive opens with the same words
     $("archHint").textContent = settings.archiveDays
       ? `Closed tasks move here ${settings.archiveDays} day${settings.archiveDays === 1 ? "" : "s"} after they were closed, so the list stays quick. Nothing is deleted. Change it in ⚙ Settings.`
       : "Archiving is off in ⚙ Settings; these were archived before.";
@@ -2080,6 +2215,48 @@
     archInfo = TaskStore.normArchiveInfo(changes[TaskStore.ARCHIVE_INFO_KEY].newValue);
     redraw();
   });
+
+  // ---- the search box ----
+  $("search").oninput = () => {
+    clearTimeout(searchTimer);
+    if (!$("search").value) return applySearch();           // cleared (also the box's own ×): at once
+    searchTimer = setTimeout(applySearch, settings.searchDelayMs);
+  };
+  $("search").onkeydown = e => {
+    if (e.key === "Escape" && $("search").value) {           // clears the search (in the pop-up it doesn't close it)
+      e.preventDefault();
+      $("search").value = "";
+      applySearch();
+      const r = focusId && rowOf(focusId);
+      if (r) r.focus();
+    } else if (e.key === "Enter" || e.key === "ArrowDown") {  // to the first match
+      e.preventDefault();
+      applySearch();
+      const first = mode === "next" ? document.querySelector("#nextList .ntitle") : visibleRows()[0];
+      if (first) { first.focus(); first.scrollIntoView({ block: "nearest" }); }
+    }
+  };
+  // The shortcut (Settings, Ctrl+F at first) puts the cursor in the box, from anywhere in Tasks.
+  document.addEventListener("keydown", e => {
+    if (e.defaultPrevented || !settings.searchOn || !TaskSearch.keyMatches(e, settings.searchKey)) return;
+    if (document.querySelector("dialog[open]")) return;
+    const typing = e.target.closest && e.target.closest("textarea,input,[contenteditable=true]");
+    if (typing && typing !== $("search") && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) return;  // a plain key like "/" is just typed
+    e.preventDefault();
+    hideMenu();
+    $("search").focus();
+    $("search").select();
+  });
+  // Settings: the shortcut box takes the keys pressed, like Ctrl+F (Backspace or Delete: no shortcut).
+  $("setSearchKey").onkeydown = e => {
+    if (e.key === "Tab") return;
+    e.preventDefault();
+    if (e.key === "Backspace" || e.key === "Delete") { $("setSearchKey").value = ""; return; }
+    if (["Control", "Alt", "Shift", "Meta"].includes(e.key)) return;
+    const named = e.key.length === 1 && !/[a-z0-9]/i.test(e.key) && !e.ctrlKey && !e.altKey && !e.metaKey;
+    const key = e.key === " " ? "Space" : e.key.length === 1 ? e.key.toUpperCase() : e.key;
+    $("setSearchKey").value = named ? e.key : [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Meta", key].filter(Boolean).join("+");
+  };
 
   TaskStore.onChange(render);
   (async () => {
