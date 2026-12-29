@@ -94,4 +94,10 @@ test("the shortcut", () => {
   assert.ok(S.keyMatches(ev("/"), "/"));
   assert.ok(S.keyMatches(ev("?", { shiftKey: true }), "?"));
   assert.ok(!S.keyMatches(ev("f", { ctrlKey: true }), ""));
+  // the space bar, written "Space" by the Settings boxes (the fold shortcut, Ctrl+Space)
+  assert.ok(S.keyMatches(ev(" ", { ctrlKey: true }), "Ctrl+Space"));
+  assert.ok(!S.keyMatches(ev(" "), "Ctrl+Space"));
+  assert.ok(!S.keyMatches(ev(" ", { ctrlKey: true, shiftKey: true }), "Ctrl+Space"));
+  assert.ok(!S.keyMatches(ev(" ", { ctrlKey: true, altKey: true }), "Ctrl+Space"));
+  assert.ok(S.keyMatches(ev(" ", { altKey: true }), "Alt+Space"));
 });

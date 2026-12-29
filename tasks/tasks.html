@@ -332,6 +332,7 @@
     <b>Auto-hide:</b> on web pages, rest the mouse on the <b>Tasks</b> tab at the edge to slide this out; it hides when you move away, but not while you're typing. <b>📌 Pin</b> keeps it open in the side panel, <b>Unpin</b> goes back. Side and sites are in ⚙ Settings.<br>
     <b>Pop-up:</b> press <kbd id="helpModalKeys">Ctrl+Alt</kbd> (the keys together, then let go; or hold them, if you chose that) to show Tasks over the page you're on; Esc, a click outside or the same keys close it. The keys, how it opens, size and look are in ⚙ Settings.<br>
     <b>Search:</b> type in the box at the top (or press <kbd id="helpSearchKey">Ctrl+F</kbd>) to show only the tasks in the view you're on that match, with the tasks they sit in; matches are highlighted. <code>wo 1234</code> both words · <code>"ry ti"</code> exactly that · <code>-done</code> leaves out · <code>a OR b</code> either. ▸ on a match shows the rest of its sub-tasks. <kbd>Enter</kbd> or <kbd>↓</kbd> goes to the first match, <kbd>Esc</kbd> clears it. Settings are in ⚙.<br>
+    <b>Fold:</b> <kbd id="helpFoldKey">Ctrl+Space</kbd> on the selected task (or while editing its name) shows or hides its sub-tasks, like Workflowy; ← and → do it too. Change the keys in ⚙ Settings.<br>
     <b>Focus:</b> ⋯ → Focus on this task (or <kbd>Alt+→</kbd>) shows just that task and its sub-tasks; the path at the top or ← (<kbd>Alt+←</kbd>) goes back up.<br>
     <b>Pages:</b> right-click a task → Connect to this page. When you open that page, the side panel switches to <b>This page</b> and shows that task; 🔗 opens the page.<br>
     <b>N/A:</b> ⋯ → Mark as N/A (or <kbd>Shift+Space</kbd>) marks a task as not needed without deleting it: it isn't counted, and its sub-tasks fold away. <b>Conditions:</b> right-click → Make it a condition; it then shows <b>✓ Yes</b> (its steps apply) and <b>N/A</b> (skip the whole branch). Saved in templates too.<br>
@@ -374,6 +375,7 @@
     <label class="frow"><input id="setFold" type="checkbox"> Fold a task's sub-tasks away when it's marked done</label>
     <label class="frow"><input id="setParentDone" type="checkbox"> Mark a task done when all its sub-tasks are done or N/A</label>
     <label class="frow"><input id="setCopyMarks" type="checkbox"> Copy (⧉) includes [x] / [ ] / [N/A] marks</label>
+    <label class="frow">Shortcut to show or hide a task's sub-tasks <input id="setFoldKey" type="text" placeholder="no key" spellcheck="false" autocomplete="off" title="Click here and press the keys, like Ctrl+Space. Backspace = no shortcut."></label>
     <h4>Search</h4>
     <label class="frow"><input id="setSearchOn" type="checkbox"> Show the search box</label>
     <label class="frow">Shortcut to search <input id="setSearchKey" type="text" placeholder="no key" spellcheck="false" autocomplete="off" title="Click here and press the keys, like Ctrl+F or /. Backspace = no shortcut."></label>

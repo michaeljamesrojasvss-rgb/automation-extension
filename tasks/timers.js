@@ -28,7 +28,9 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
     linkMatch: "exact", linkIgnoreQuery: false, linkIgnoreHash: true,
     // keeping the list quick after years of use: closed tasks shown at a time, days before a closed task is archived
     // (0 = never), timer history entries kept per task
-    closedShown: 50, archiveDays: 30, historyKeep: 100 };
+    closedShown: 50, archiveDays: 30, historyKeep: 100,
+    // the key that shows or hides the sub-tasks of the selected task (or the one being edited), like Workflowy's ("" = none)
+    foldKey: "Ctrl+Space" };
   const iso = d => new Date(d).toISOString();
 
   // "5" (minutes), "30s", "5m", "1h 30", "1h 30m", "1.5h" -> seconds. With allowClock also "3:30 pm", "15:30",
@@ -378,6 +380,7 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
     out.closedShown = whole(out.closedShown, DEFAULT_SETTINGS.closedShown, 5, 5000);
     out.archiveDays = whole(out.archiveDays, DEFAULT_SETTINGS.archiveDays, 0, 36500);
     out.historyKeep = whole(out.historyKeep, DEFAULT_SETTINGS.historyKeep, 0, 100000);
+    out.foldKey = typeof out.foldKey === "string" ? out.foldKey.trim().slice(0, 40) : DEFAULT_SETTINGS.foldKey;
     if (globalThis.TaskSearch) Object.assign(out, globalThis.TaskSearch.norm(out));   // the search box's settings (search.js)
     const seen = new Set();
     const levels = Array.isArray(out.priorities) ? out.priorities : DEFAULT_PRIORITIES;

@@ -23,6 +23,9 @@
   let showDone = true;
   let doc = TaskStore.newDoc();                  // the last copy drawn
   let editingId = "";                            // don't redraw under the user while they rename
+  let editDone = null;                           // the save of the last rename (a promise), so a change can wait for it
+  const foldsPending = new Map();                // task id -> { want: folded or not }: shown, not saved yet (see toggleCollapsed)
+  let foldChain = Promise.resolve();
   let pendingDoc = null;
   let composer = null;                           // inline "new task" box: { mode: "after" | "child", anchorId }
   let focusId = "";                              // the selected row, kept across redraws
@@ -140,6 +143,7 @@
     c.textContent = parsedQ ? (count ? `${count} found` : "none here") : "";
     c.classList.toggle("none", !!parsedQ && !count);
     $("helpSearchKey").textContent = settings.searchKey || "no shortcut set";
+    $("helpFoldKey").textContent = settings.foldKey || "no shortcut set";
   }
   // Runs the search on what is typed now (right away, not after the pause).
   function applySearch() {
@@ -614,6 +618,7 @@
   document.addEventListener("visibilitychange", () => { if (!unseen() && hiddenDoc) { const d = hiddenDoc; hiddenDoc = null; render(d); } });
 
   function render(d) {
+    for (const [id, p] of foldsPending) { const f = TaskStore.find(d, id); if (f) f.node.collapsed = p.want; }   // folds not saved yet
     if (editingId) { pendingDoc = d; return; }
     if (unseen() && d !== doc) { hiddenDoc = d; doc = d; indexDoc(); return; }
     hiddenDoc = null;
@@ -910,7 +915,20 @@
     await act(f.node, d => TaskStore.setPageLink(d, linkFor, link.id + (link.hash || ""), label, link.match || "exact", Object.assign({ keepHash: true }, linkOpts())));
   }
 
-  const toggleCollapsed = n => save(d => TaskStore.setCollapsed(d, n.id, !n.collapsed));
+  // Folding shows at once: the view changes first and is saved after (saving a big list takes a moment), one fold after
+  // another so quick presses can't overwrite each other. A list that arrives before a fold is saved keeps that fold.
+  function toggleCollapsed(n) {
+    const f = TaskStore.find(doc, n.id);
+    if (!f) return Promise.resolve();
+    const want = !f.node.collapsed;
+    f.node.collapsed = want;
+    const mine = { want };                       // this press (a later press on the same task replaces it)
+    foldsPending.set(n.id, mine);
+    redraw();
+    foldChain = foldChain.then(() => save(d => TaskStore.setCollapsed(d, n.id, want))).catch(() => {})
+      .then(() => { if (foldsPending.get(n.id) === mine) foldsPending.delete(n.id); });
+    return foldChain;
+  }
   const act = (n, fn) => { focusId = n.id; return save(fn).then(r => { tellParents(r); tellRepeats(r); handleAsk(r); return r; }); };
 
   // Says a recurring task's round is done and its timer started again; Undo puts it back as it was.
@@ -966,7 +984,7 @@
       if (pendingDoc) { const d = pendingDoc; pendingDoc = null; render(d); }
       focusSelected();
     };
-    t.onblur = finish;
+    t.onblur = () => { editDone = finish(); };
     t.onkeydown = e => {
       e.stopPropagation();
       if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); t.blur(); }
@@ -1294,6 +1312,7 @@
     $("setHistoryKeep").value = settings.historyKeep;
     $("setSearchOn").checked = settings.searchOn;
     $("setSearchKey").value = settings.searchKey;
+    $("setFoldKey").value = settings.foldKey;
     $("setSearchWords").value = settings.searchWords;
     $("setSearchKids").value = settings.searchKids;
     $("setSearchClosed").checked = settings.searchClosed;
@@ -1452,7 +1471,7 @@
     await TasksModal.save(modalNew);
     const alertPos = $("setAlertPos").value, alertNow = await AlertConfig.load();
     await AlertConfig.save(alertPos === "system" ? Object.assign(alertNow, { style: "system" }) : Object.assign(alertNow, { style: "window", position: alertPos }));
-    await TaskTimers.saveSettings({ quick, snoozes, alertMode, alertSnoozes, remind, foldDone: $("setFold").checked, parentDone: $("setParentDone").checked, copyMarks: $("setCopyMarks").checked,
+    await TaskTimers.saveSettings({ quick, snoozes, alertMode, alertSnoozes, remind, foldDone: $("setFold").checked, parentDone: $("setParentDone").checked, copyMarks: $("setCopyMarks").checked, foldKey: $("setFoldKey").value.trim(),
       linkMatch: $("setLinkMatch").value, linkIgnoreQuery: $("setLinkQuery").checked, linkIgnoreHash: !$("setLinkHash").checked, ...nums, ...search, priorities: editLevels.map(l => ({ id: l.id, name: l.name.trim(), color: l.color })) });
   }
 
@@ -1624,6 +1643,29 @@
       showMenu(r.left + 30, r.bottom, n);
     }
   }
+  // The fold shortcut (Settings, Ctrl+Space at first, like Workflowy): shows or hides the sub-tasks of the selected task,
+  // or of the one whose name is being edited (the edit is saved first, as Enter would). Caught before the row's own keys,
+  // so it never types a space or marks the task done. During a search it only changes what the search shows, as ▸ does.
+  document.addEventListener("keydown", e => {
+    if (!settings || !TaskSearch.keyMatches(e, settings.foldKey)) return;
+    if (document.querySelector("dialog[open]")) return;
+    const row = e.target.closest && e.target.closest("#lists .row");
+    if (!row) return;                                   // the search box, the new-task box, Up next: theirs
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.repeat) return;
+    const id = row.dataset.id, free = row.dataset.free === "1";
+    const f = TaskStore.find(doc, id);
+    if (!f || !f.node.children.length) return;
+    focusId = id;
+    if (editingId !== id) { toggleKids(f.node, free); return; }
+    const t = row.querySelector(".title");
+    if (t) t.blur();                                    // saves the name first (startEdit's finish), then folds
+    Promise.resolve(editDone).then(() => {
+      const g = TaskStore.find(doc, id);
+      if (g && g.node.children.length) toggleKids(g.node, free);
+    });
+  }, true);
   // Alt+← anywhere (not while typing): up one level
   document.addEventListener("keydown", e => {
     if (e.defaultPrevented || !e.altKey || e.key !== "ArrowLeft") return;
@@ -2247,16 +2289,18 @@
     $("search").focus();
     $("search").select();
   });
-  // Settings: the shortcut box takes the keys pressed, like Ctrl+F (Backspace or Delete: no shortcut).
-  $("setSearchKey").onkeydown = e => {
+  // Settings: a shortcut box takes the keys pressed, like Ctrl+F or Ctrl+Space (Backspace or Delete: no shortcut).
+  const keyBox = box => box.onkeydown = e => {
     if (e.key === "Tab") return;
     e.preventDefault();
-    if (e.key === "Backspace" || e.key === "Delete") { $("setSearchKey").value = ""; return; }
+    if (e.key === "Backspace" || e.key === "Delete") { box.value = ""; return; }
     if (["Control", "Alt", "Shift", "Meta"].includes(e.key)) return;
-    const named = e.key.length === 1 && !/[a-z0-9]/i.test(e.key) && !e.ctrlKey && !e.altKey && !e.metaKey;
+    const named = e.key.length === 1 && e.key !== " " && !/[a-z0-9]/i.test(e.key) && !e.ctrlKey && !e.altKey && !e.metaKey;
     const key = e.key === " " ? "Space" : e.key.length === 1 ? e.key.toUpperCase() : e.key;
-    $("setSearchKey").value = named ? e.key : [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Meta", key].filter(Boolean).join("+");
+    box.value = named ? e.key : [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Meta", key].filter(Boolean).join("+");
   };
+  keyBox($("setSearchKey"));
+  keyBox($("setFoldKey"));
 
   TaskStore.onChange(render);
   (async () => {

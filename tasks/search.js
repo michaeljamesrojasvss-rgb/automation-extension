@@ -125,7 +125,7 @@ globalThis.TaskSearch = (() => {
     return { hit, path, show, count: hit.size };
   }
 
-  // "Ctrl+F", "Alt+S", "/" … -> does this key event match? ("" never matches)
+  // "Ctrl+F", "Alt+S", "/", "Ctrl+Space" … -> does this key event match? ("" never matches)
   function keyMatches(e, spec) {
     const s = String(spec || "").trim();
     if (!s) return false;
@@ -138,6 +138,7 @@ globalThis.TaskSearch = (() => {
     if (!!e.ctrlKey !== want.ctrl || !!e.altKey !== want.alt || !!e.metaKey !== want.meta) return false;
     if (key.length === 1 && !/[a-z0-9]/i.test(key)) return e.key === key;        // like "/": Shift may be needed to type it
     if (!!e.shiftKey !== want.shift) return false;
+    if (lower(key) === "space") return e.key === " " || e.code === "Space";      // the Settings boxes write the space bar as "Space"
     return lower(e.key) === lower(key);
   }
 

@@ -359,3 +359,10 @@ test("N/A still closes a recurring task", () => {
   assert.equal(node(doc, "chk").timer, null);
   assert.equal(TM.isRepeating(node(doc, "chk")), false);
 });
+
+test("the fold shortcut setting (Ctrl+Space at first, \"\" = none)", () => {
+  assert.equal(TM.normSettings(undefined).foldKey, "Ctrl+Space");
+  assert.equal(TM.normSettings({ foldKey: " Alt+Z " }).foldKey, "Alt+Z");
+  assert.equal(TM.normSettings({ foldKey: "" }).foldKey, "");
+  assert.equal(TM.normSettings({ foldKey: 7 }).foldKey, "Ctrl+Space");
+});
