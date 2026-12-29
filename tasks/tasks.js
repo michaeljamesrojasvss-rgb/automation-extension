@@ -1632,6 +1632,7 @@
     else if ((k === "c" || k === "C") && (e.ctrlKey || e.metaKey) && !e.shiftKey && !String(getSelection())) { e.preventDefault(); copyItem(n); }
     else if ((k === "n" || k === "N") && e.altKey) { e.preventDefault(); act(n, d => TaskStore.setNote(d, n.id, !n.note)); }
     else if (n.note && (k === " " || (k === "Enter" && (e.ctrlKey || e.metaKey)))) { e.preventDefault(); }   // notes have no done / N/A
+    else if (k === " " && (e.ctrlKey || e.altKey || e.metaKey)) { e.preventDefault(); }   // only Space and Shift+Space mark done / N/A
     else if (k === " " && e.shiftKey) { e.preventDefault(); toggleNA(n); }
     else if (k === " " && n.condition && !n.answer && !n.cancelled) { e.preventDefault(); act(n, d => TaskStore.answer(d, n.id, "yes")); }
     else if (k === " " && !n.cancelled) { e.preventDefault(); act(n, d => TaskTimers.setDone(d, n.id, !n.done, new Date(), settings.foldDone, settings.parentDone)); }
