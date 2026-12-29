@@ -3,16 +3,25 @@
 // list (read only: it never opens, moves, marks or changes an email), works out which new emails are still not
 // categorized (InboxCore.step) and tells the background, which shows or updates the one alert.
 (() => {
-  if (window.__inboxWatchLoaded) return;
-  window.__inboxWatchLoaded = true;
+  // After the extension is updated or reloaded, the copy already in an open tab is cut off from it ("context
+  // invalidated") and the background puts a new copy in. The old one sees that and steps aside.
+  const alive = () => { try { return !!(chrome.runtime && chrome.runtime.id); } catch { return false; } };
+  const prev = window.__inboxWatch;
+  if (prev && prev.alive()) return;
+  if (prev) try { prev.kill(); } catch {}
 
   const ROW_SEL = 'div[role="option"][data-convid]';     // the same email rows the category buttons use (outlook-cat.js)
   const STATE = "inboxWatchState";                       // chrome.storage.local: InboxCore state, so a reload keeps counting
-  const MIN_GAP = 500;                                   // look at most twice a second
+  const LIST_SEL = '[data-app-section="MessageList"], [role="complementary"][aria-label="Message list"]';
   const norm = x => (x || "").replace(/\s+/g, " ").trim();
-  const send = msg => chrome.runtime.sendMessage(Object.assign({ type: "inboxWatch" }, msg)).catch(() => null);
+  const send = msg => {
+    if (!alive()) { stop(); return Promise.resolve(null); }
+    try { return chrome.runtime.sendMessage(Object.assign({ type: "inboxWatch" }, msg)).catch(() => null); }
+    catch { stop(); return Promise.resolve(null); }
+  };
+  let speed = SpeedConfig.DEFAULTS;                      // inboxRefreshMs, inboxSafetyMs (extension Settings > Speed)
 
-  let on = false, watch = null, state = null, lastSent = "", lastAway = null, lastStep = 0, timer = 0, saveTimer = 0;
+  let on = false, watch = null, state = null, lastSent = "", lastAway = null, lastStep = 0, timer = 0, saveTimer = 0, resume = false, pillEl = null;
 
   // ---------- reading the page ----------
   function folderTitle() {
@@ -20,7 +29,7 @@
       document.querySelector('[role="complementary"][aria-label="Message list"] [role="heading"]');
     return h ? norm(h.getAttribute("aria-label") || h.textContent) : "";
   }
-  const listShown = () => !!(document.querySelector('[data-app-section="MessageList"]') || document.querySelector(ROW_SEL));
+  const listShown = () => !!(document.querySelector(LIST_SEL) || document.querySelector(ROW_SEL));
 
   // Outlook shows categories as small colored tags on the row.
   function categoriesOf(row) {
@@ -67,57 +76,69 @@
   function run() {
     timer = 0;
     if (!on) return;
+    if (!alive()) { stop(); return; }
     lastStep = Date.now();
     const away = isAway();
-    if (away || !listShown()) { showPill(away); if (away !== lastAway) { lastAway = away; send({ act: "report", away, pending: InboxCore.waiting(state), arrived: 0 }); } return; }
+    if (away || !listShown()) { showPill(away); if (away !== lastAway) { lastAway = away; send({ act: "report", away, pending: InboxCore.waiting(state), arrived: 0, resume }); resume = false; } return; }
     const r = InboxCore.step(state, snapshot());
     state = r.state;
     if (r.changed || r.arrived.length) saveSoon();
     const pending = InboxCore.waiting(state);
     const sig = pending.map(p => p.id + ":" + p.subject).join("|");
-    if (r.arrived.length || sig !== lastSent || lastAway !== false) {
+    if (r.arrived.length || sig !== lastSent || lastAway !== false || resume) {
       lastSent = sig; lastAway = false;
-      send({ act: "report", away: false, pending, arrived: r.arrived.length });
+      send({ act: "report", away: false, pending, arrived: r.arrived.length, resume });
+      resume = false;
     }
     showPill(false, pending.length);
   }
-  // Leading-edge throttle: a change is looked at right away (timers are slowed down in background tabs).
+  // A change is looked at right away, then at most every inboxRefreshMs while the page keeps changing (the last change
+  // of a burst is always looked at). Done inside the change itself, not on a timer: Chrome slows timers in hidden tabs.
+  // A look that is due runs on the next change even if its timer hasn't fired (in a hidden tab it may fire late).
   function kick() {
-    if (!on || timer) return;
-    const wait = MIN_GAP - (Date.now() - lastStep);
-    if (wait <= 0) run(); else timer = setTimeout(run, wait);
+    if (!on) return;
+    const wait = speed.inboxRefreshMs - (Date.now() - lastStep);
+    if (wait <= 0) { clearTimeout(timer); run(); return; }
+    if (!timer) timer = setTimeout(run, wait);
   }
   function saveSoon() {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => { if (on && state) chrome.storage.local.set({ [STATE]: state }).catch(() => {}); }, 300);
   }
-  const OURS = "#iw-pill";
+  // Only changes in the email list (or the folder title above it) matter; Outlook changes other parts of the page all the time.
+  const inList = n => { const e = n && (n.nodeType === 1 ? n : n.parentElement); return !!(e && e.closest && !e.closest("#iw-pill") && e.closest(LIST_SEL + ", " + ROW_SEL)); };
+  const touchesList = m => inList(m.target) || [...m.addedNodes, ...m.removedNodes].some(n => n.nodeType === 1 && (n.matches(ROW_SEL) || n.querySelector(ROW_SEL) || n.matches(LIST_SEL)));
   const mo = new MutationObserver(muts => {
     if (!on) return;
-    if (muts.every(m => m.target.nodeType === 1 && m.target.closest && m.target.closest(OURS))) return;
-    kick();
+    if (!document.querySelector(LIST_SEL)) { kick(); return; }   // a page without the usual list section: any change counts
+    if (muts.some(touchesList)) kick();
   });
   let tick = 0;
+  const startTick = () => { clearInterval(tick); if (on) tick = setInterval(kick, speed.inboxSafetyMs); };   // safety net
+  document.addEventListener("visibilitychange", () => kick());
 
   async function start(w, reset) {
-    watch = w; on = true; lastSent = ""; lastAway = null;
+    watch = w; on = true; lastSent = ""; lastAway = null; resume = !reset;
     if (reset) { state = InboxCore.fresh(); await chrome.storage.local.remove(STATE).catch(() => {}); }
     else state = (await chrome.storage.local.get(STATE).catch(() => ({})))[STATE] || InboxCore.fresh();
     mo.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["data-convid", "aria-label", "title", "aria-selected"] });
-    clearInterval(tick); tick = setInterval(kick, 3000);   // safety net
+    startTick();
     kick();
   }
   function stop() {
     on = false; watch = null; state = null;
     mo.disconnect(); clearInterval(tick); clearTimeout(timer); timer = 0;
-    const p = document.getElementById("iw-pill"); if (p) p.remove();
+    if (pillEl) pillEl.remove();
+    pillEl = null;
   }
+  window.__inboxWatch = { alive, kill: stop };
 
   // ---------- small "watching" pill on the page ----------
   function showPill(away, n) {
-    let p = document.getElementById("iw-pill");
+    let p = pillEl && pillEl.isConnected ? pillEl : null;
     if (!p) {
-      p = document.createElement("div"); p.id = "iw-pill";
+      const old = document.getElementById("iw-pill"); if (old) old.remove();   // left by a copy from before an update
+      p = pillEl = document.createElement("div"); p.id = "iw-pill";
       p.style.cssText = "position:fixed;left:72px;bottom:10px;z-index:2147483000;display:flex;gap:6px;align-items:center;padding:3px 4px 3px 10px;" +
         "border-radius:14px;font:600 11px system-ui,Segoe UI,sans-serif;color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.35);opacity:.9";
       const t = document.createElement("span"); t.className = "t";
@@ -136,9 +157,12 @@
       : "This tab is watched for new mail. Keep it open (it can stay in the background).";
   }
 
+  SpeedConfig.load().then(s => { speed = s; startTick(); }).catch(() => {});
+  try { SpeedConfig.onChange(s => { speed = s; startTick(); }); } catch {}
+
   // ---------- talk to the background ----------
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-    if (!msg || msg.type !== "inboxWatch") return;
+    if (!msg || msg.type !== "inboxWatch" || !alive()) return;
     if (msg.act === "ping") { sendResponse({ ok: true }); return; }
     if (msg.act === "on") {
       const folder = folderTitle();

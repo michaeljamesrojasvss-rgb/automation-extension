@@ -7,7 +7,11 @@ globalThis.SpeedConfig = globalThis.SpeedConfig || (() => {
     outlookRefreshMs: [150, 0, 2000, "Outlook email buttons: look again at most every", "ms",
       "Outlook changes its page many times a second. The buttons on each email follow it at most this often (0 = every frame, the old way). Higher uses less of your computer; the buttons then show a little later."],
     outlookSafetyMs: [1500, 500, 60000, "Outlook email buttons: look again anyway every", "ms",
-      "In case a change was missed, for example after switching folders."]
+      "In case a change was missed, for example after switching folders."],
+    inboxRefreshMs: [100, 0, 5000, "New-mail alerts: follow the watched inbox at most every", "ms",
+      "How soon the alert's count follows an email being categorized, arriving or leaving the inbox (0 = at once on every change). Higher uses less of your computer."],
+    inboxSafetyMs: [2000, 500, 60000, "New-mail alerts: look at the watched inbox anyway every", "ms",
+      "In case a change was missed. Chrome slows this down in tabs you aren't looking at, so changes themselves are what keep the count right away."]
   };
   const DEFAULTS = Object.fromEntries(Object.entries(FIELDS).map(([k, f]) => [k, f[0]]));
   function normalize(s) {

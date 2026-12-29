@@ -14,7 +14,8 @@
   const MENU_ON = "inbox-watch-on", MENU_OFF = "inbox-watch-off";
   const ICON = "tasks/timer-128.png";
   const PAGES = ["https://outlook.cloud.microsoft/*", "https://outlook.office.com/*", "https://outlook.office365.com/*"];
-  const FILES = ["inbox/inbox-core.js", "inbox/inbox-content.js"];
+  const FILES = ["speed-config.js", "inbox/inbox-core.js", "inbox/inbox-content.js"];
+  const SHOWN = "inboxAlertShown";     // chrome.storage.session: the alert was shown since the extension (re)started
 
   let busy = Promise.resolve();
   const serial = fn => (busy = busy.then(fn, fn).catch(err => console.warn("Inbox alerts:", err)));
@@ -40,7 +41,23 @@
     chrome.contextMenus.update(MENU_OFF, { visible: !!w }, () => void chrome.runtime.lastError);
     chrome.contextMenus.update(MENU_ON, { title: w ? "Watch this inbox for new-mail alerts (instead)" : "Watch this inbox for new-mail alerts" }, () => void chrome.runtime.lastError);
   }
-  chrome.runtime.onInstalled.addListener(makeMenus);
+  // After an update or reload the copy of inbox-content.js in the open Outlook tab is cut off: put a new one in, which
+  // carries on with the saved count (and shows the alert again, as the update closed it).
+  async function reconnect() {
+    const w = await load();
+    if (!w) return;
+    let tab = await tabAlive(w.tabId);
+    if (!tab || InboxCore.mailboxKey(tab.url || "") !== w.key) {
+      const tabs = await chrome.tabs.query({ url: PAGES }).catch(() => []);
+      tab = tabs.find(t => InboxCore.mailboxKey(t.url || "") === w.key) || null;
+    }
+    if (!tab) return;
+    w.tabId = tab.id; w.windowId = tab.windowId;
+    await save(w); keepTab(tab.id, true);
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: FILES })
+      .catch(e => console.warn("Inbox alerts: couldn't reconnect to the Outlook tab (reload it):", e.message || e));
+  }
+  chrome.runtime.onInstalled.addListener(() => { makeMenus(); serial(reconnect); });
   chrome.runtime.onStartup.addListener(() => serial(async () => {
     makeMenus();
     const w = await load();
@@ -139,7 +156,7 @@
   });
 
   // ---------- the one alert ----------
-  async function showCount(w, pending, arrived) {
+  async function showCount(w, pending, arrived, resume) {
     const t = InboxCore.alertText(pending);
     if (!t) { await ExtAlert.clear(ALERT); return; }
     const opts = {
@@ -147,8 +164,11 @@
       contextMessage: "Inbox: " + (w.folder || w.title || "Outlook"), priority: 2,
       buttons: [{ title: "Open inbox" }, { title: "Stop watching" }], requireInteraction: true, silent: false
     };
+    const shown = (await chrome.storage.session.get(SHOWN))[SHOWN];
     if (arrived > 0) await ExtAlert.create(ALERT, opts);   // new mail: show it (again, if you had closed it), with a sound
-    else await ExtAlert.update(ALERT, opts);               // only the count went down: change it quietly if it's still up
+    else if (resume && !shown) await ExtAlert.create(ALERT, Object.assign(opts, { silent: true }));   // back after an update or restart, quietly
+    else { await ExtAlert.update(ALERT, opts); return; }   // only the count went down: change it quietly if it's still up
+    await chrome.storage.session.set({ [SHOWN]: true });
   }
 
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -176,7 +196,7 @@
         const pending = Array.isArray(msg.pending) ? msg.pending.slice(0, 200) : [];
         w.waiting = pending.length; w.away = !!msg.away;
         await save(w);
-        await showCount(w, pending, Number(msg.arrived) || 0);
+        await showCount(w, pending, Number(msg.arrived) || 0, !!msg.resume);
       });
       return;
     }
