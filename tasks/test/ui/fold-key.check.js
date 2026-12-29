@@ -5,7 +5,7 @@
 // then in a full tab, with real key presses: Ctrl+Space folds and unfolds a selected task (saved), times each, checks
 // that it types no space, doesn't mark the task done, keeps the keyboard on the task and moves nothing above it; does
 // nothing on a task without sub-tasks; saves a name being edited first; only changes the view during a search;
-// Space, Tab and Shift+Tab still do what they did; the hover buttons; the shortcut box in Settings; another key in
+// Space (done), Shift+Space (N/A), Tab and Shift+Tab still do what they did; the hover buttons; the shortcut box in Settings; another key in
 // Settings. Then the same shortcut in the pop-up over a stand-in Salesforce page. Exits with an error when a check fails.
 const path = require("path");
 const fs = require("fs");
@@ -205,6 +205,17 @@ const check = (ok, what, extra = "") => { console.log((ok ? "ok   " : "FAIL ") +
   await selectRow(pg, "k3");
   await pg.keyboard.press("Space");
   await pg.waitForTimeout(2000);
+  check((await stored("k3")).done === false, "Space again marks it not done");
+  await selectRow(pg, "k3");
+  await pg.keyboard.press("Shift+Space");
+  await pg.waitForTimeout(2000);
+  let na = await stored("k3");
+  check(na.cancelled === true && !na.done, "Shift+Space still marks a task N/A", JSON.stringify(na));
+  await selectRow(pg, "k3");
+  await pg.keyboard.press("Shift+Space");
+  await pg.waitForTimeout(2000);
+  na = await stored("k3");
+  check(na.cancelled === false && !na.done, "Shift+Space again opens it again", JSON.stringify(na));
   await selectRow(pg, "k4");
   await pg.keyboard.press("Tab");
   await pg.waitForTimeout(2000);
