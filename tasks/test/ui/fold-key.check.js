@@ -45,12 +45,12 @@ const check = (ok, what, extra = "") => { console.log((ok ? "ok   " : "FAIL ") +
   const sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent("serviceworker");
   const id = sw.url().split("/")[2];
   await new Promise(r => setTimeout(r, 1500));
-  await sw.evaluate(async s => { await chrome.storage.local.set({ tasks: { schemaVersion: 1, tasks: s.tasks }, pageVars: s.extra.pageVars, tasksEdge: { on: false } }); }, seed);
+  await sw.evaluate(async s => { await chrome.storage.local.set({ tasks: { schemaVersion: 1, tasks: s.tasks }, pageVars: s.extra.pageVars, tasksEdge: { on: false } }); await TaskStore.moveToIndexedDB(); }, seed);
   await new Promise(r => setTimeout(r, 2000));
   const shot = async (p, name) => { if (shots) { fs.mkdirSync(shots, { recursive: true }); await p.screenshot({ path: path.join(shots, name + ".png") }); } };
   const stored = id => sw.evaluate(async id => {
     const find = (l, id) => { for (const n of l) { if (n.id === id) return n; const f = find(n.children, id); if (f) return f; } return null; };
-    const n = find((await chrome.storage.local.get("tasks")).tasks.tasks, id);
+    const n = find((await TaskStore.load()).tasks, id);
     return n && { title: n.title, collapsed: n.collapsed, done: n.done, cancelled: n.cancelled, parent: null };
   }, id);
   const setSettings = more => sw.evaluate(async m => { const s = (await chrome.storage.local.get("taskSettings")).taskSettings || {}; await chrome.storage.local.set({ taskSettings: Object.assign(s, m) }); }, more);
@@ -219,7 +219,7 @@ const check = (ok, what, extra = "") => { console.log((ok ? "ok   " : "FAIL ") +
   await selectRow(pg, "k4");
   await pg.keyboard.press("Tab");
   await pg.waitForTimeout(2000);
-  const indented = await sw.evaluate(async () => { const t = (await chrome.storage.local.get("tasks")).tasks.tasks; const k3 = t.find(n => n.id === "k3"); return !!(k3 && k3.children.some(c => c.id === "k4")); });
+  const indented = await sw.evaluate(async () => { const t = (await TaskStore.load()).tasks; const k3 = t.find(n => n.id === "k3"); return !!(k3 && k3.children.some(c => c.id === "k4")); });
   check(indented, "Tab still makes a sub-task");
   await selectRow(pg, "k3");
   await pg.keyboard.press("Control+Space");
@@ -230,7 +230,7 @@ const check = (ok, what, extra = "") => { console.log((ok ? "ok   " : "FAIL ") +
   await selectRow(pg, "k4");
   await pg.keyboard.press("Shift+Tab");
   await pg.waitForTimeout(2000);
-  const outdented = await sw.evaluate(async () => (await chrome.storage.local.get("tasks")).tasks.tasks.some(n => n.id === "k4"));
+  const outdented = await sw.evaluate(async () => (await TaskStore.load()).tasks.some(n => n.id === "k4"));
   check(outdented, "Shift+Tab still takes it out again");
 
   // 6. hover buttons: hovering the task while folding doesn't move anything

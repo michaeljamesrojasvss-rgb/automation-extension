@@ -595,11 +595,50 @@ globalThis.TaskStore = globalThis.TaskStore || (() => {
   }
 
   // ---- storage ----
-  async function load() {
-    const d = await chrome.storage.local.get(STORAGE_KEY);
-    return normalize(d[STORAGE_KEY]);
+  // Where the tasks are kept (Tasks > ⚙ Settings > Where tasks are kept):
+  //   "indexeddb"  one record per task in IndexedDB (tasks-db.js), from v4.38: a change writes only what it touched
+  //   "storage"    the whole list as one chrome.storage.local item (STORAGE_KEY), as before
+  // The first time a view or the background needs the tasks in IndexedDB they are moved there (once, safe to run
+  // again); the old single list is left as it was, as a backup. Settings can move them back.
+  const MODE_KEY = "tasksStorageMode";           // { mode, at, note }: missing = indexeddb
+  const MODES = ["indexeddb", "storage"];
+  // A saved change, for the other open views and the background: { rev, prev, put: [record], del: [id] }, or
+  // { rev, prev, reload: true } when more tasks changed than Settings say to send (they read the list again).
+  const NOTICE_KEY = "tasksChange";
+  // A copy of the whole list saved every few hours (Settings), apart from IndexedDB: { at, rev, tasks }; its
+  // when / rev without the tasks: LATEST_INFO_KEY (so checking it reads a few bytes).
+  const LATEST_KEY = "tasksBackupLatest";
+  const LATEST_INFO_KEY = "tasksBackupLatestInfo";
+  const SETTINGS_KEY = "taskSettings";           // the Tasks settings (timers.js); here: noticeMax
+  const DB = globalThis.TaskDB || (typeof require !== "undefined" ? (() => { try { return require("./tasks-db.js"); } catch { return null; } })() : null);
+  const hasChrome = () => typeof chrome !== "undefined" && chrome.storage && chrome.storage.local;
+
+  // Only the background moves the tasks in (when the extension is installed or updated, or when a view asks): a
+  // view that is newer than a background still running the old code (after an update, until the extension is
+  // reloaded) would otherwise move them while the background kept saving to the old list.
+  const inBackground = () => typeof ServiceWorkerGlobalScope !== "undefined" && globalThis instanceof ServiceWorkerGlobalScope;
+  const MSG = { MOVE_IN: "tasksStore:moveIn" };  // view -> background: move the tasks in now -> { ok, count, error }
+  let modeNow = null;                            // promise of the mode in use
+  function mode() {
+    if (!modeNow) modeNow = (async () => {
+      if (!DB || !DB.available()) return "storage";
+      const m = (await chrome.storage.local.get(MODE_KEY))[MODE_KEY];
+      if (m && m.mode === "storage") return "storage";
+      if (inBackground() || await DB.readMeta()) return "indexeddb";
+      // not moved in yet: the background does it; one that doesn't answer is the old one, so the old list it is
+      const r = await chrome.runtime.sendMessage({ type: MSG.MOVE_IN }).catch(() => null);
+      return r && r.ok ? "indexeddb" : "storage";
+    })();
+    return modeNow;
   }
-  const save = doc => chrome.storage.local.set({ [STORAGE_KEY]: doc });
+  let noticeMax = null;                          // from Settings (timers.js normSettings), read when first needed
+  async function readNoticeMax() {
+    if (noticeMax === null) {
+      const raw = (await chrome.storage.local.get(SETTINGS_KEY))[SETTINGS_KEY];
+      noticeMax = globalThis.TaskTimers ? TaskTimers.normSettings(raw).noticeMax : Infinity;
+    }
+    return noticeMax;
+  }
 
   // One save at a time, across every open view and the background: without it, two changes made close together
   // both read the same copy and the second save drops the first. The browser's lock is shared by all the
@@ -613,24 +652,166 @@ globalThis.TaskStore = globalThis.TaskStore || (() => {
     line = run.catch(() => {});
     return run;
   }
+
+  // ---- IndexedDB: this view's copy ----
+  // cache: { rev, meta, recs: Map id -> record, sigs: Map id -> record as JSON, doc } kept current by the notices.
+  let cache = null;
+  // The tree from the records (already checked when they were saved or moved in, so not normalized again: that
+  // took longer than building it).
+  const docOf = recs => ({ schemaVersion: SCHEMA_VERSION, tasks: DB.build([...recs.values()]).tasks });
+  function setCache(meta, records) {
+    const recs = new Map(), sigs = new Map();
+    for (const r of records) { recs.set(r.id, r); sigs.set(r.id, JSON.stringify(r)); }
+    cache = { rev: meta.rev, meta, recs, sigs, doc: docOf(recs) };
+  }
+
+  // Moves the tasks from the old single list into IndexedDB, unless they are there already (or again: replace what
+  // is there with the old list). Leaves the old list as it was. If anything doesn't add up, the tasks stay in the
+  // old list (Settings show why). Call with the save lock held.
+  async function moveIn(again = false) {
+    const had = await DB.readMeta();
+    if (had && !again) return;
+    const got = await chrome.storage.local.get([STORAGE_KEY, ARCHIVE_KEY]);
+    const doc = normalize(got[STORAGE_KEY]);
+    const records = [...DB.flatten(doc).values()];
+    const meta = { rev: (had ? had.rev : 0) + 1, movedAt: new Date().toISOString(), from: STORAGE_KEY, count: records.length };
+    try {
+      await DB.writeArchive(normalize(got[ARCHIVE_KEY]));
+      await DB.replaceAll(records, meta);            // the tasks and meta together: all of them or none
+      const back = await DB.readAll();
+      const ids = new Set(back.records.map(r => r.id));
+      if (!back.meta || back.records.length !== records.length || records.some(r => !ids.has(r.id))) throw new Error("the moved tasks don't match the list");
+    } catch (e) {
+      console.warn("Tasks: kept in the old single list:", e);
+      await DB.clear().catch(() => {});
+      await chrome.storage.local.set({ [MODE_KEY]: { mode: "storage", at: new Date().toISOString(), note: "Moving to IndexedDB failed: " + (e && e.message || e) } });
+      modeNow = null;
+      throw e;
+    }
+    cache = null;
+    await chrome.storage.local.set({ [MODE_KEY]: { mode: "indexeddb", at: meta.movedAt, note: "" } });   // every view starts again
+  }
+
+  // Makes this view's copy current (moving the tasks in first if needed).
+  let freshing = null;
+  async function fresh(locked = false) {
+    if (freshing && !locked) return freshing;
+    const run = (async () => {
+      let meta = await DB.readMeta();
+      if (!meta && inBackground()) {
+        if (locked) await moveIn(); else await oneAtATime(() => moveIn());
+        meta = await DB.readMeta();
+      }
+      if (!meta) throw new Error("the tasks aren't in IndexedDB yet");
+      if (!cache || !meta || cache.rev !== meta.rev) { const all = await DB.readAll(); setCache(all.meta, all.records); }
+      return cache;
+    })();
+    if (!locked) { freshing = run; run.finally(() => { if (freshing === run) freshing = null; }).catch(() => {}); }
+    return run;
+  }
+
+  // ---- reading and saving (both ways of keeping them) ----
+  async function load() {
+    if (await mode() === "storage") return normalize((await chrome.storage.local.get(STORAGE_KEY))[STORAGE_KEY]);
+    try { return (await fresh()).doc; }
+    catch (e) {                                  // the move failed, or the tasks were just moved the other way
+      modeNow = null;
+      if (await mode() === "storage") return load();
+      return (await fresh()).doc;
+    }
+  }
+  // Saves a whole list (the old way, or every task in IndexedDB).
+  async function save(doc) {
+    if (await mode() === "storage") return chrome.storage.local.set({ [STORAGE_KEY]: doc });
+    return mutate(d => { d.tasks = normalize(doc).tasks; });
+  }
+
   // Reads the latest copy, changes it and saves it, so several open views don't overwrite each other.
   function mutate(fn) {
     return oneAtATime(async () => {
-      const doc = await load();
-      const result = fn(doc);
-      await save(doc);
+      if (await mode() === "indexeddb") {
+        try { await fresh(true); } catch (e) { if (await mode() !== "storage") throw e; }   // the move failed: old list
+      }
+      if (await mode() === "storage") {
+        const doc = await load();
+        const result = fn(doc);
+        await chrome.storage.local.set({ [STORAGE_KEY]: doc });
+        return result;
+      }
+      const work = docOf(cache.recs);              // a copy to change: the shown one stays as it is until saved
+      let result;
+      try { result = fn(work); } catch (e) { cache = null; throw e; }   // a half-made change may touch shared parts
+      const d = DB.diff(work, cache.recs, cache.sigs);
+      if (!d.puts.length && !d.dels.length) return result;
+      const prev = cache.rev, rev = prev + 1;
+      const meta = Object.assign({}, cache.meta, { rev, savedAt: new Date().toISOString() });
+      try { await DB.write(d.puts, d.dels, meta); } catch (e) { cache = null; throw e; }
+      cache = { rev, meta, recs: d.records, sigs: d.sigs, doc: work };
+      const max = await readNoticeMax();
+      const notice = d.puts.length + d.dels.length <= max ? { rev, prev, put: d.puts, del: d.dels } : { rev, prev, reload: true };
+      await chrome.storage.local.set({ [NOTICE_KEY]: notice });
+      tell(work);
       return result;
     });
   }
 
-  const loadArchive = async () => normalize((await chrome.storage.local.get(ARCHIVE_KEY))[ARCHIVE_KEY]);
+  // ---- telling the views ----
+  const listeners = [];
+  function tell(doc) { for (const fn of listeners) { try { fn(doc); } catch (e) { console.warn("Tasks:", e); } } }
+  let reading = null, readAgain = false;
+  function rereadAndTell() {
+    if (reading) { readAgain = true; return; }
+    reading = (async () => {
+      do { readAgain = false; cache = null; await fresh(); } while (readAgain);
+      tell(cache.doc);
+    })().catch(e => console.warn("Tasks: couldn't read the tasks again", e)).finally(() => { reading = null; });
+  }
+  function takeNotice(n) {
+    if (!listeners.length && !cache) return;    // nobody here uses the tasks yet
+    if (!n || !cache || reading) return rereadAndTell();
+    if (n.rev === cache.rev) return;             // this view's own change, already in its copy
+    if (n.reload || n.prev !== cache.rev) return rereadAndTell();   // a change was missed: read it all
+    for (const r of n.put || []) { cache.recs.set(r.id, r); cache.sigs.set(r.id, JSON.stringify(r)); }
+    for (const id of n.del || []) { cache.recs.delete(id); cache.sigs.delete(id); }
+    cache.rev = n.rev;
+    cache.meta = Object.assign({}, cache.meta, { rev: n.rev });
+    cache.doc = docOf(cache.recs);
+    tell(cache.doc);
+  }
+  let watching = false;
+  function watch() {
+    if (watching || !hasChrome() || !chrome.storage.onChanged) return;
+    watching = true;
+    chrome.storage.onChanged.addListener(async (changes, area) => {
+      if (area !== "local") return;
+      if (changes[SETTINGS_KEY]) noticeMax = null;
+      if (changes[MODE_KEY]) {                   // moved one way or the other: start again from where they are now
+        modeNow = null; cache = null;
+        if (listeners.length) load().then(tell, e => console.warn("Tasks:", e));
+        return;
+      }
+      const m = await mode();
+      if (m === "indexeddb" && changes[NOTICE_KEY]) takeNotice(changes[NOTICE_KEY].newValue);
+      if (m === "storage" && changes[STORAGE_KEY]) tell(normalize(changes[STORAGE_KEY].newValue));
+    });
+  }
+  // Calls fn(doc) whenever the saved tasks change (in any view).
+  function onChange(fn) { listeners.push(fn); watch(); }
+
+  // ---- the archive ----
+  const loadArchive = async () => normalize(await mode() === "storage"
+    ? (await chrome.storage.local.get(ARCHIVE_KEY))[ARCHIVE_KEY]
+    : (await fresh(), await DB.readArchive()));
   const loadArchiveInfo = async () => normArchiveInfo((await chrome.storage.local.get(ARCHIVE_INFO_KEY))[ARCHIVE_INFO_KEY]);
   // Reads the latest archive, changes it and saves it (with its size).
   function mutateArchive(fn) {
     return oneAtATime(async () => {
-      const arch = await loadArchive();
+      const idb = await mode() === "indexeddb";
+      if (idb) await fresh(true);
+      const arch = normalize(idb ? await DB.readArchive() : (await chrome.storage.local.get(ARCHIVE_KEY))[ARCHIVE_KEY]);
       const result = fn(arch);
-      await chrome.storage.local.set({ [ARCHIVE_KEY]: arch, [ARCHIVE_INFO_KEY]: { count: arch.tasks.length } });
+      if (idb) await DB.writeArchive(arch);
+      await chrome.storage.local.set(Object.assign(idb ? {} : { [ARCHIVE_KEY]: arch }, { [ARCHIVE_INFO_KEY]: { count: arch.tasks.length } }));
       return result;
     });
   }
@@ -639,14 +820,16 @@ globalThis.TaskStore = globalThis.TaskStore || (() => {
   // Safe order: a backup of the whole list the first time; the archive gets the tasks before the list loses them;
   // a task reopened meanwhile stays in the list and leaves the archive again. -> { moved, trimmed }
   async function tidy({ days = 30, keep = 100 } = {}, now = new Date()) {
-    const got = await chrome.storage.local.get([STORAGE_KEY, BACKUP_KEY]);
-    const first = normalize(got[STORAGE_KEY]);
+    const first = await load();
     const ids = archivable(first, now, days);
     const tooLong = trimHistory(structuredClone(first), keep) > 0;
     if (!ids.length && !tooLong) return { moved: 0, trimmed: 0 };
-    if (!got[BACKUP_KEY] && got[STORAGE_KEY]) await chrome.storage.local.set({ [BACKUP_KEY]: { at: new Date(now).toISOString(), tasks: got[STORAGE_KEY] } });
+    const sizeOf = chrome.storage.local.getBytesInUse;              // the backup's size, without reading it (5 MB)
+    const hasBackup = typeof sizeOf === "function" ? (await chrome.storage.local.getBytesInUse(BACKUP_KEY).catch(() => 0)) > 0
+      : !!(await chrome.storage.local.get(BACKUP_KEY))[BACKUP_KEY];
+    if (!hasBackup && first.tasks.length) await chrome.storage.local.set({ [BACKUP_KEY]: { at: new Date(now).toISOString(), tasks: first } });
     if (ids.length) {
-      const copies = first.tasks.filter(n => ids.includes(n.id));
+      const copies = structuredClone(first.tasks.filter(n => ids.includes(n.id)));
       await mutateArchive(arch => { const tmp = { tasks: [...copies] }; moveToArchive(tmp, arch, ids, now, days); });
     }
     let moved = [], trimmed = 0;
@@ -661,11 +844,57 @@ globalThis.TaskStore = globalThis.TaskStore || (() => {
     return { moved: moved.length, trimmed };
   }
 
-  // Calls fn(doc) whenever the saved tasks change (in any view).
-  function onChange(fn) {
-    chrome.storage.onChanged.addListener((changes, area) => {
-      if (area === "local" && changes[STORAGE_KEY]) fn(normalize(changes[STORAGE_KEY].newValue));
+  // ---- where they are kept (Settings) ----
+  // -> { mode, movedAt, count, rev, note, latest: { at } }
+  async function storageInfo() {
+    const m = await mode();
+    const raw = (await chrome.storage.local.get([MODE_KEY, LATEST_INFO_KEY]));
+    const out = { mode: m, note: (raw[MODE_KEY] && raw[MODE_KEY].note) || "", latest: raw[LATEST_INFO_KEY] || null, available: !!(DB && DB.available()) };
+    if (m === "indexeddb") { const c = await fresh(); Object.assign(out, { movedAt: c.meta.movedAt, count: c.recs.size, rev: c.rev }); }
+    return out;
+  }
+  // Moves every task (and the archive) back into the old single list, then empties IndexedDB.
+  function moveToStorage() {
+    return oneAtATime(async () => {
+      if (await mode() === "storage") return 0;
+      const c = await fresh(true);
+      const arch = normalize(await DB.readArchive());
+      await chrome.storage.local.set({ [STORAGE_KEY]: c.doc, [ARCHIVE_KEY]: arch, [ARCHIVE_INFO_KEY]: { count: arch.tasks.length } });
+      const back = normalize((await chrome.storage.local.get(STORAGE_KEY))[STORAGE_KEY]);
+      if (DB.flatten(back).size !== c.recs.size) throw new Error("the copy in the old list doesn't match: nothing was changed");
+      await chrome.storage.local.set({ [MODE_KEY]: { mode: "storage", at: new Date().toISOString(), note: "" } });
+      modeNow = null; cache = null;
+      await DB.clear();
+      return c.recs.size;
     });
+  }
+  // Moves the tasks into IndexedDB from the old single list (again: replacing what IndexedDB holds).
+  async function moveToIndexedDB(again = true) {
+    if (!DB || !DB.available()) throw new Error("IndexedDB isn't available here");
+    if (!inBackground()) {
+      const r = await chrome.runtime.sendMessage({ type: MSG.MOVE_IN, again }).catch(e => ({ error: String(e && e.message || e) }));
+      if (!r || !r.ok) throw new Error(r && r.error ? r.error : "the extension's background didn't answer: reload the extension in chrome://extensions and try again");
+      modeNow = null; cache = null;
+      return r.count;
+    }
+    return oneAtATime(async () => {
+      await moveIn(again);
+      const m = (await chrome.storage.local.get(MODE_KEY))[MODE_KEY];
+      if (!m || m.mode !== "indexeddb") await chrome.storage.local.set({ [MODE_KEY]: { mode: "indexeddb", at: new Date().toISOString(), note: "" } });
+      modeNow = null; cache = null;
+      return (await DB.readMeta()).count;
+    });
+  }
+  // A copy of the whole list in chrome.storage.local, apart from IndexedDB, at most every hours (0 = never), and only
+  // when something changed since the last one. -> true when one was saved
+  async function backupLatest(hours, now = Date.now()) {
+    if (!(hours > 0) || await mode() !== "indexeddb") return false;
+    const info = (await chrome.storage.local.get(LATEST_INFO_KEY))[LATEST_INFO_KEY];
+    const c = await fresh();
+    if (info && (now - new Date(info.at).getTime() < hours * 3600e3 || info.rev === c.rev)) return false;
+    const at = new Date(now).toISOString();
+    await chrome.storage.local.set({ [LATEST_KEY]: { at, rev: c.rev, tasks: c.doc }, [LATEST_INFO_KEY]: { at, rev: c.rev } });
+    return true;
   }
 
   return {
@@ -674,7 +903,7 @@ globalThis.TaskStore = globalThis.TaskStore || (() => {
     setCancelled, setCondition, answer, setPriority, setNote, outlineText, stateOf, restoreState, isClosed,
     pathTo, cleanUrl, sameUrl, urlOf, linkOf, findByUrl, setPageLink, addPageTask,
     MATCHES, DEFAULT_LINK_OPTS, matchOf, withScheme, compilePattern, linkMatches, linkRank, makeLink, sameLink, openUrlOf, defaultMatch,
-    split, load, save, mutate, onChange,
+    split, load, save, mutate, onChange, MSG, MODE_KEY, MODES, NOTICE_KEY, LATEST_KEY, LATEST_INFO_KEY, mode, storageInfo, moveToStorage, moveToIndexedDB, backupLatest,
     ARCHIVE_KEY, BACKUP_KEY, ARCHIVE_INFO_KEY, normArchiveInfo, loadArchiveInfo, closedAt, archivable, moveToArchive, unarchive, cleanArchive, trimHistory, loadArchive, mutateArchive, tidy
   };
 })();

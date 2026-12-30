@@ -17,8 +17,10 @@ const check = (ok, what, extra = "") => { console.log((ok ? "ok   " : "FAIL ") +
   const sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent("serviceworker");
   await new Promise(r => setTimeout(r, 1500));
   const seed = makeTasks(0.25);
-  await sw.evaluate(async s => { await chrome.storage.local.set({ tasks: { schemaVersion: 1, tasks: s.tasks }, tasksEdge: { on: true, side: "right", allSites: false } }); }, seed);
-  await ctx.route("https://example.my.salesforce.com/**", r => r.fulfill({ status: 200, contentType: "text/html", body: SF.replace("</body>", `<iframe src="/frame"></iframe><iframe src="/frame"></iframe></body>`) }));
+  await sw.evaluate(async s => { await chrome.storage.local.set({ tasks: { schemaVersion: 1, tasks: s.tasks }, tasksEdge: { on: true, side: "right", allSites: false } }); await TaskStore.moveToIndexedDB(); }, seed);
+  // the page with two small same-site frames (the extension's page scripts run in every frame)
+  await ctx.route("https://example.my.salesforce.com/**", r => r.fulfill({ status: 200, contentType: "text/html",
+    body: r.request().url().includes("/frame") ? "<!doctype html><p>frame</p>" : SF.replace("</body>", `<iframe src="/frame1"></iframe><iframe src="/frame2"></iframe></body>`) }));
   const pg = await ctx.newPage();
   await pg.goto("https://example.my.salesforce.com/lightning/r/Case/500/view");
   await pg.waitForTimeout(2000);

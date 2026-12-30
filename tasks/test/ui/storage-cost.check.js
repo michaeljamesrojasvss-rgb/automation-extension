@@ -4,7 +4,8 @@
 // Tasks in two tabs (like the side panel and a second window) and a stand-in Salesforce page with [frames] extra
 // same-site frames (the content scripts run in every frame), then prints, in ms:
 //   size          MB of the tasks list as saved
-//   get / set     chrome.storage.local read / write of the list (service worker)
+//   get / set     chrome.storage.local read / write of the list as one item (service worker), for reference
+//   kept          where this version keeps the tasks for the rest of the run (IndexedDB from v4.38)
 //   mutate        one small change the way every view saves it (read all, change one title, write all)
 //   seen          from that save until the other Tasks tab shows the new title
 //   page          main-thread time taken from the Salesforce page by each change (long tasks over 50 ms, summed)
@@ -24,13 +25,17 @@ const med=a=>{const s=[...a].sort((x,y)=>x-y);return s[Math.floor(s.length/2)];}
  await new Promise(r=>setTimeout(r,1500));
  const seed=makeTasks(scale);
  await sw.evaluate(async s=>{await chrome.storage.local.set({tasks:{schemaVersion:1,tasks:s.tasks},pageVars:s.extra.pageVars,tasksEdge:{on:true,side:"right",allSites:false}});},seed);
- if(tidy){await sw.evaluate(async()=>{const s=await TaskTimers.loadSettings();return TaskStore.tidy({days:s.archiveDays,keep:s.historyKeep});});}
+ await sw.evaluate(async()=>{if(TaskStore.moveToIndexedDB)await TaskStore.moveToIndexedDB();});   // as an update does (v4.38+)
+ if(tidy){await sw.evaluate(async()=>{const s=await TaskTimers.loadSettings();await TaskStore.tidy({days:s.archiveDays,keep:s.historyKeep});await chrome.storage.local.set({tasks:await TaskStore.load()});});}  // the single item, tidied too, for reference
  await new Promise(r=>setTimeout(r,2500));
  const res={};
  res.size=await sw.evaluate(async()=>+(JSON.stringify((await chrome.storage.local.get("tasks")).tasks).length/1e6).toFixed(2));
  res.count=await sw.evaluate(async()=>{let n=0;const w=l=>l.forEach(x=>{n++;w(x.children||[])});w((await chrome.storage.local.get("tasks")).tasks.tasks);return n;});
  res.get=med(await sw.evaluate(async()=>{const o=[];for(let i=0;i<5;i++){const t=performance.now();await chrome.storage.local.get("tasks");o.push(Math.round(performance.now()-t));}return o;}));
  res.set=med(await sw.evaluate(async()=>{const d=(await chrome.storage.local.get("tasks")).tasks;const o=[];for(let i=0;i<3;i++){const t=performance.now();await chrome.storage.local.set({tasks:d});o.push(Math.round(performance.now()-t));}return o;}));
+ // from here on: the tasks where this version keeps them (IndexedDB from v4.38, moved in as an update does)
+ res.kept=await sw.evaluate(async()=>TaskStore.mode?await TaskStore.mode():"storage");
+ await new Promise(r=>setTimeout(r,1500));
  // views: two Tasks tabs and a Salesforce stand-in page with extra frames
  const frameHtml=`<!doctype html><html><body>frame</body></html>`;
  await ctx.route("https://example.my.salesforce.com/**",r=>{const u=r.request().url();r.fulfill({status:200,contentType:"text/html",body:u.includes("/frame")?frameHtml:SF.replace("</body>",Array.from({length:frames},(_,i)=>`<iframe src="/frame${i}" style="width:10px;height:10px"></iframe>`).join("")+"</body>")});});
@@ -41,7 +46,7 @@ const med=a=>{const s=[...a].sort((x,y)=>x-y);return s[Math.floor(s.length/2)];}
  // main-thread stalls: a timer every 10 ms, any gap over 50 ms counts (as long tasks do)
  const watchLong=p=>p.evaluate(()=>{window.__lt=[];let last=performance.now();setInterval(()=>{const n=performance.now();if(n-last>60)window.__lt.push(n-last-10);last=n;},10);});
  await watchLong(sf); await watchLong(a); await watchLong(b);
- const firstId=await sw.evaluate(async()=>(await chrome.storage.local.get("tasks")).tasks.tasks.find(n=>!n.done&&!n.cancelled).id);
+ const firstId=await sw.evaluate(async()=>(await TaskStore.load()).tasks.find(n=>!n.done&&!n.cancelled).id);
  const mut=[],seen=[],page=[],self=[],other=[];
  for(let i=0;i<5;i++){
   for(const p of [sf,a,b])await p.evaluate(()=>window.__lt=[]);

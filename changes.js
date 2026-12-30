@@ -8,9 +8,9 @@
 //   ExtChanges.relay()  in the background: pass the changes on to the page scripts
 globalThis.ExtChanges = globalThis.ExtChanges || (() => {
   const MSG = "extChanges:changed";
-  // Kept back: the tasks list, its archive and its backup (only the extension's own pages use them, and they read
-  // them straight from storage).
-  const KEEP_BACK = ["tasks", "tasksArchive", "tasksBackup"];
+  // Kept back: the tasks list, its archive, its backups and the notices of saved changes (only the extension's own
+  // pages use them, and they read them straight from storage).
+  const KEEP_BACK = ["tasks", "tasksArchive", "tasksBackup", "tasksChange", "tasksBackupLatest"];
   const inPage = () => typeof location !== "undefined" && !String(location.protocol).startsWith("chrome-extension");
 
   function on(fn) {

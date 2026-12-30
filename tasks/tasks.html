@@ -194,7 +194,7 @@
   #setModalNums .frow span.u{flex:0 0 96px;font-size:11.5px}
   #setModalKey{flex:0 0 90px!important}
   #setModalNums .frow input{flex:0 0 80px;padding:3px 6px;font:inherit;border:1px solid #bbb;border-radius:3px}
-  #setClosedShown,#setArchiveDays,#setHistoryKeep{flex:0 0 72px;padding:3px 6px;font:inherit;border:1px solid #bbb;border-radius:3px}
+  #setClosedShown,#setArchiveDays,#setHistoryKeep,#setBackupHours,#setNoticeMax{flex:0 0 72px;padding:3px 6px;font:inherit;border:1px solid #bbb;border-radius:3px}
   #setModalNums .frow span.u{color:var(--muted)}
   #setModalMore summary{cursor:pointer;margin:8px 0;color:var(--accent)}
   body.modal{padding-top:8px}
@@ -392,6 +392,11 @@
     <label class="frow">Keep the last <input id="setHistoryKeep" type="number" min="0" max="100000"> timer events of each task</label>
     <label class="frow"><input id="setShowAtOnce" type="checkbox"> Show ticks, new tasks and other changes at once, before they're saved</label>
     <p class="hint">Saving the whole list takes a moment when it is big; with this on you don't wait for it. Other views show the change once it is saved.</p>
+    <h4>Where tasks are kept</h4>
+    <p class="hint" id="storeInfo">…</p>
+    <label class="frow">Save a spare copy of the whole list every <input id="setBackupHours" type="number" min="0" max="8760"> hours (0 = never)</label>
+    <label class="frow">Send other open views up to <input id="setNoticeMax" type="number" min="1" max="100000"> changed tasks at once (more: they read the list again)</label>
+    <div class="frow"><button id="storeMove" type="button"></button></div>
     <h4>Connected pages</h4>
     <label class="frow">Connecting a page matches <select id="setLinkMatch"><option value="exact">Only that page</option><option value="under">That page and every page under it</option></select></label>
     <label class="frow"><input id="setLinkQuery" type="checkbox"> Ignore the ?query part of addresses (…/wo?id=1 counts as …/wo?id=2)</label>
@@ -513,6 +518,7 @@
     <footer><span class="grow" id="archShown"></span><button id="archMore">Show more</button><button id="archClose">Close</button></footer>
   </dialog>
   <div id="undo" hidden><span></span><button>Undo</button></div>
+  <script src="tasks-db.js"></script>
   <script src="tasks-store.js"></script>
   <script src="templates-store.js"></script>
   <script src="search.js"></script>

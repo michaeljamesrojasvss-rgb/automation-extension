@@ -19,7 +19,7 @@ const SF=eval(src.match(/const SALESFORCE = (`[\s\S]*?`);/)[1]);
  await new Promise(r=>setTimeout(r,1500));
  const seed=makeTasks(scale);
  const t0=Date.now();
- await sw.evaluate(async s=>{await chrome.storage.local.set({tasks:{schemaVersion:1,tasks:s.tasks},pageVars:s.extra.pageVars,tasksEdge:{on:true,side:"right",allSites:false}});},seed);
+ await sw.evaluate(async s=>{await chrome.storage.local.set({tasks:{schemaVersion:1,tasks:s.tasks},pageVars:s.extra.pageVars,tasksEdge:{on:true,side:"right",allSites:false}});await TaskStore.moveToIndexedDB();},seed);
  console.log("seeded",(JSON.stringify(seed.tasks).length/1e6).toFixed(1),"MB in",Date.now()-t0,"ms");
  if(tidy){const r=await sw.evaluate(async()=>{const s=await TaskTimers.loadSettings();return TaskStore.tidy({days:s.archiveDays,keep:s.historyKeep});});console.log("tidy",JSON.stringify(r));}
  await new Promise(r=>setTimeout(r,2500));

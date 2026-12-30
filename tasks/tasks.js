@@ -335,7 +335,9 @@
     cb.title = n.done ? "Mark as not done" : TaskTimers.isRepeating(n)
       ? `Done for this round: the task stays open and its timer starts again (repeats ${TaskTimers.repeatLabel(n)})`
       : "Mark as done";
-    cb.onchange = () => act(live(n), d => TaskTimers.setDone(d, n.id, cb.checked, new Date(), settings.foldDone, settings.parentDone));
+    // a click turns the task the other way from how it is now (the newest copy), read at the click: a box redrawn
+    // or reused just before can show a state the task no longer has, and the save must do what was clicked
+    cb.onchange = () => { const cur = live(n), want = !cur.done; cb.checked = want; act(cur, d => TaskTimers.setDone(d, n.id, want, new Date(), settings.foldDone, settings.parentDone)); };
     return cb;
   }
 
@@ -633,6 +635,13 @@
   let hiddenDoc = null;
   const unseen = () => document.visibilityState === "hidden";
   document.addEventListener("visibilitychange", () => { if (!unseen() && hiddenDoc) { const d = hiddenDoc; hiddenDoc = null; render(d); } });
+  // Seen again: a notice of a change may have been missed (a view asleep, a background that stopped mid-save), so
+  // check the saved tasks (a quick look at their number of changes; they are read again only if it moved on).
+  document.addEventListener("visibilitychange", async () => {
+    if (unseen() || await TaskStore.mode() !== "indexeddb") return;
+    const d = await TaskStore.load().catch(() => null);
+    if (d && d !== doc && !saving && !hiddenDoc) render(d);
+  });
 
   function render(d) {
     for (const [id, p] of foldsPending) { const f = TaskStore.find(d, id); if (f) f.node.collapsed = p.want; }   // folds not saved yet
@@ -1329,6 +1338,9 @@
     $("setArchiveDays").value = settings.archiveDays;
     $("setHistoryKeep").value = settings.historyKeep;
     $("setShowAtOnce").checked = settings.showAtOnce;
+    $("setBackupHours").value = settings.backupHours;
+    $("setNoticeMax").value = settings.noticeMax;
+    drawStoreInfo();
     $("setSearchOn").checked = settings.searchOn;
     $("setSearchKey").value = settings.searchKey;
     $("setFoldKey").value = settings.foldKey;
@@ -1451,6 +1463,32 @@
       ul.append(li);
     });
   }
+  // Where the tasks are kept: what Settings say about it, and the button that moves them the other way.
+  const when = iso => iso ? new Date(iso).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "";
+  async function drawStoreInfo() {
+    const info = await TaskStore.storageInfo().catch(e => ({ mode: "?", note: String(e && e.message || e) }));
+    const spare = info.latest ? ` Spare copy saved ${when(info.latest.at)}.` : "";
+    $("storeInfo").textContent = info.mode === "indexeddb"
+      ? `In IndexedDB, one record per task (${info.count} tasks, moved here ${when(info.movedAt)}). A change saves only the tasks it touched. The list as it was before the move is still kept in the old place, untouched.${spare}`
+      : `As one saved list (the way before v4.38): every change saves the whole list.${info.note ? " " + info.note : ""}`;
+    $("storeMove").textContent = info.mode === "indexeddb" ? "Move tasks back to one saved list" : "Move tasks to IndexedDB (faster)";
+    $("storeMove").hidden = info.mode !== "indexeddb" && !info.available;
+    $("storeMove").dataset.to = info.mode === "indexeddb" ? "storage" : "indexeddb";
+  }
+  $("storeMove").onclick = async () => {
+    const to = $("storeMove").dataset.to;
+    const ask = to === "storage"
+      ? "Move every task back into one saved list (the way before v4.38)? Each change will save the whole list again. You can move them back here any time."
+      : "Move every task into IndexedDB, one record per task? The one saved list stays as it is, as a backup.";
+    if (!confirm(ask)) return;
+    $("storeMove").disabled = true;
+    try {
+      const n = to === "storage" ? await TaskStore.moveToStorage() : await TaskStore.moveToIndexedDB();
+      toast(to === "storage" ? `Moved ${n} tasks back to one saved list.` : `Moved ${n} tasks to IndexedDB.`);
+    } catch (e) { alert("Nothing was moved: " + (e && e.message || e)); }
+    $("storeMove").disabled = false;
+    drawStoreInfo();
+  };
   const alertModeChanged = () => { $("alertSnoozeRow").hidden = $("setAlertMode").value !== "snooze"; };
   async function saveSettingsDialog() {
     const quick = $("setQuick").value, snoozes = $("setSnooze").value.trim(), remind = $("setRemind").value.trim();
@@ -1465,7 +1503,8 @@
     const alertSnoozes = alertOk ? $("setAlertSnoozes").value : settings.alertSnoozes;
     if (!/^\d+(\.\d+)?$/.test(remind)) { alert("Remind again: type a number of minutes (0 = alert only once)."); return; }
     const nums = {};
-    for (const [key, id, what] of [["closedShown", "setClosedShown", "Show closed tasks"], ["archiveDays", "setArchiveDays", "Archive after"], ["historyKeep", "setHistoryKeep", "Keep timer events"]]) {
+    for (const [key, id, what] of [["closedShown", "setClosedShown", "Show closed tasks"], ["archiveDays", "setArchiveDays", "Archive after"], ["historyKeep", "setHistoryKeep", "Keep timer events"],
+      ["backupHours", "setBackupHours", "Spare copy every"], ["noticeMax", "setNoticeMax", "Send other views up to"]]) {
       const v = $(id).value.trim(), lo = +$(id).min, hi = +$(id).max;
       if (!/^\d+$/.test(v) || +v < lo || +v > hi) { alert(`${what}: type a whole number from ${lo} to ${hi}.`); return; }
       nums[key] = +v;

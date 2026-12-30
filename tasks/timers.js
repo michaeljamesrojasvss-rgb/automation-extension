@@ -31,6 +31,9 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
     closedShown: 50, archiveDays: 30, historyKeep: 100,
     // show a tick, N/A, new task, rename, move or removal in the view where it was made at once, before it is saved
     showAtOnce: true,
+    // a spare copy of the whole list outside IndexedDB every so many hours (0 = never); how many changed tasks a
+    // saved change sends to the other open views (more: they read the list again)
+    backupHours: 24, noticeMax: 200,
     // the key that shows or hides the sub-tasks of the selected task (or the one being edited), like Workflowy's ("" = none)
     foldKey: "Ctrl+Space" };
   const iso = d => new Date(d).toISOString();
@@ -383,6 +386,8 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
     out.closedShown = whole(out.closedShown, DEFAULT_SETTINGS.closedShown, 5, 5000);
     out.archiveDays = whole(out.archiveDays, DEFAULT_SETTINGS.archiveDays, 0, 36500);
     out.historyKeep = whole(out.historyKeep, DEFAULT_SETTINGS.historyKeep, 0, 100000);
+    out.backupHours = whole(out.backupHours, DEFAULT_SETTINGS.backupHours, 0, 8760);
+    out.noticeMax = whole(out.noticeMax, DEFAULT_SETTINGS.noticeMax, 1, 100000);
     out.foldKey = typeof out.foldKey === "string" ? out.foldKey.trim().slice(0, 40) : DEFAULT_SETTINGS.foldKey;
     if (globalThis.TaskSearch) Object.assign(out, globalThis.TaskSearch.norm(out));   // the search box's settings (search.js)
     const seen = new Set();

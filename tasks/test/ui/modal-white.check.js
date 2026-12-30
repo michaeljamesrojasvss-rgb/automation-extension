@@ -25,6 +25,7 @@ const W = 1280, H = 800;
   const tasks = Array.from({ length: 30 }, (_, i) => N("t" + i, "Task number " + i + " with some words"));
   await sw.evaluate(async t => {
     await chrome.storage.local.set({ tasks: { schemaVersion: 1, tasks: t }, tasksModal: { on: true, syncOpen: true, backdrop: 0, animMs: 0 }, tasksModalOpen: { open: true, at: Date.now() }, tasksEdge: { on: false } });
+    await TaskStore.moveToIndexedDB();
   }, tasks);
   await ctx.route("https://example.my.salesforce.com/**", r => r.fulfill({ status: 200, contentType: "text/html", body: SF }));
   const page = await ctx.newPage();

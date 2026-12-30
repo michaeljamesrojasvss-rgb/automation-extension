@@ -40,7 +40,7 @@ const check = (ok, what, extra = "") => { console.log((ok ? "ok   " : "FAIL ") +
   const sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent("serviceworker");
   const id = sw.url().split("/")[2];
   await new Promise(r => setTimeout(r, 1500));
-  await sw.evaluate(async s => { await chrome.storage.local.set({ tasks: { schemaVersion: 1, tasks: s.tasks }, pageVars: s.extra.pageVars, tasksEdge: { on: false } }); }, seed);
+  await sw.evaluate(async s => { await chrome.storage.local.set({ tasks: { schemaVersion: 1, tasks: s.tasks }, pageVars: s.extra.pageVars, tasksEdge: { on: false } }); await TaskStore.moveToIndexedDB(); }, seed);
   await new Promise(r => setTimeout(r, 2000));
   const shot = async (p, name) => { if (shots) { fs.mkdirSync(shots, { recursive: true }); await p.screenshot({ path: path.join(shots, name + ".png") }); } };
 
@@ -116,7 +116,7 @@ const check = (ok, what, extra = "") => { console.log((ok ? "ok   " : "FAIL ") +
   await pg.waitForTimeout(100);
   const opened = await pg.evaluate(() => ["k2a", "k2b"].every(id => { const r = document.querySelector(`.row[data-id="${id}"]`); return !!(r && r.offsetParent); }));
   check(opened, "▸ on a match shows the rest of its sub-tasks");
-  const stillFolded = await sw.evaluate(async () => (await chrome.storage.local.get("tasks")).tasks.tasks[0].collapsed);
+  const stillFolded = await sw.evaluate(async () => (await TaskStore.load()).tasks[0].collapsed);
   check(stillFolded === true, "searching doesn't unfold the saved task");
   await shot(pg, "2-parents-and-open");
 

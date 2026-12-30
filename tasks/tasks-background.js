@@ -4,7 +4,7 @@
 // * timers: an alarm at each timer's due time, a notification when it's due (two buttons, chosen in Settings: two snooze lengths, or Done and Snooze… which opens snooze.html;
 //   stays until you act; reminds again every few minutes while overdue - see Settings in Up next),
 //   and the overdue count on the extension icon.
-importScripts("tasks/tasks-store.js", "tasks/timers.js");
+importScripts("tasks/tasks-db.js", "tasks/tasks-store.js", "tasks/timers.js");
 (() => {
   const OPEN_COMMAND = "open-tasks";             // must match the "commands" key in manifest.json
   const TAB_URL = "tasks/tasks.html?view=tab";
@@ -114,6 +114,7 @@ importScripts("tasks/tasks-store.js", "tasks/timers.js");
     await chrome.storage.local.set({ [TIDY_KEY]: Date.now() });
     const s = await TaskTimers.loadSettings();
     await TaskStore.tidy({ days: s.archiveDays, keep: s.historyKeep });
+    await TaskStore.backupLatest(s.backupHours);  // a spare copy of the list, apart from IndexedDB (Settings)
   }
 
   // The window with the snooze lengths, where the alerts show (Windows notifications: the bottom right corner of the browser).
@@ -169,13 +170,20 @@ importScripts("tasks/tasks-store.js", "tasks/timers.js");
   });
 
   // ---------------- keep in step ----------------
-  let soon = 0, changed = null;                  // changed: the list the last change event brought (read no second time)
+  let soon = 0, changed = null;                  // changed: the list as the last change left it (read no second time)
+  const later = () => { clearTimeout(soon); soon = setTimeout(() => serial(() => { const d = changed; changed = null; return reschedule(d); }), 300); };
+  TaskStore.onChange(doc => { changed = doc; later(); });   // a change saved anywhere (wakes the background too)
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== "local" || !(changes[TaskStore.STORAGE_KEY] || changes[TaskTimers.SETTINGS_KEY])) return;
-    if (changes[TaskTimers.SETTINGS_KEY]) serial(() => tidy(true));    // e.g. fewer days: archive now
-    if (changes[TaskStore.STORAGE_KEY]) changed = TaskStore.normalize(changes[TaskStore.STORAGE_KEY].newValue);
-    clearTimeout(soon);
-    soon = setTimeout(() => serial(() => { const d = changed; changed = null; return reschedule(d); }), 300);
+    if (area !== "local" || !changes[TaskTimers.SETTINGS_KEY]) return;
+    serial(() => tidy(true));                    // e.g. fewer days: archive now
+    later();
+  });
+  // A view asks for the tasks to be moved into IndexedDB (they are moved here only: see TaskStore.mode).
+  chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+    if (!msg || msg.type !== TaskStore.MSG.MOVE_IN) return;
+    serial(() => TaskStore.moveToIndexedDB(!!msg.again)
+      .then(count => reply({ ok: true, count }), e => reply({ ok: false, error: String(e && e.message || e) })));
+    return true;                                 // answers later
   });
   chrome.runtime.onStartup.addListener(() => { serial(() => tidy(true)); serial(() => reschedule()); });
   chrome.runtime.onInstalled.addListener(() => { serial(() => tidy(true)); serial(() => reschedule()); });

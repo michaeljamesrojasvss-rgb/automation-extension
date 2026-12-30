@@ -3,7 +3,8 @@
 // seed: the tasks, or { tasks, extra } where extra is more chrome.storage.local keys (e.g. pageVars).
 function stub(seed) {
   const list = Array.isArray(seed) ? seed : seed.tasks;
-  const store = Object.assign({ tasks: { schemaVersion: 1, tasks: list } }, Array.isArray(seed) ? {} : seed.extra || {});
+  // the tasks as one saved list (the page's IndexedDB is left alone here; the real-extension checks cover it)
+  const store = Object.assign({ tasks: { schemaVersion: 1, tasks: list }, tasksStorageMode: { mode: "storage" } }, Array.isArray(seed) ? {} : seed.extra || {});
   const listeners = [];
   const ev = () => ({ addListener() {}, removeListener() {}, hasListener: () => false });         // events that never fire here
   const storageEv = () => ({ addListener: f => listeners.push(f), removeListener() {}, hasListener: () => false });
