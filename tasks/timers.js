@@ -29,6 +29,8 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
     // keeping the list quick after years of use: closed tasks shown at a time, days before a closed task is archived
     // (0 = never), timer history entries kept per task
     closedShown: 50, archiveDays: 30, historyKeep: 100,
+    // show a tick, N/A, new task, rename, move or removal in the view where it was made at once, before it is saved
+    showAtOnce: true,
     // the key that shows or hides the sub-tasks of the selected task (or the one being edited), like Workflowy's ("" = none)
     foldKey: "Ctrl+Space" };
   const iso = d => new Date(d).toISOString();
@@ -373,6 +375,7 @@ globalThis.TaskTimers = globalThis.TaskTimers || (() => {
     out.foldDone = out.foldDone !== false;
     out.parentDone = out.parentDone !== false;
     out.copyMarks = out.copyMarks !== false;
+    out.showAtOnce = out.showAtOnce !== false;
     out.linkMatch = Store ? Store.defaultMatch(out.linkMatch) : out.linkMatch === "under" ? "under" : "exact";
     out.linkIgnoreQuery = out.linkIgnoreQuery === true;
     out.linkIgnoreHash = out.linkIgnoreHash !== false;

@@ -25,7 +25,9 @@ globalThis.SpeedConfig = globalThis.SpeedConfig || (() => {
   const load = async () => normalize((await chrome.storage.local.get(STORAGE_KEY))[STORAGE_KEY]);
   const save = s => chrome.storage.local.set({ [STORAGE_KEY]: normalize(s) });
   function onChange(fn) {
-    chrome.storage.onChanged.addListener((c, area) => { if (area === "local" && c[STORAGE_KEY]) fn(normalize(c[STORAGE_KEY].newValue)); });
+    (globalThis.ExtChanges ? ExtChanges.on : f => chrome.storage.onChanged.addListener(f))((c, area) => {   // in a page: from the background (changes.js)
+      if (area === "local" && c[STORAGE_KEY]) fn(normalize(c[STORAGE_KEY].newValue));
+    });
   }
   return { STORAGE_KEY, FIELDS, DEFAULTS, normalize, load, save, onChange };
 })();

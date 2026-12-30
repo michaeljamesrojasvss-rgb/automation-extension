@@ -617,7 +617,7 @@ globalThis.PageVars = globalThis.PageVars || (() => {
     return run;
   }
   function onChange(fn) {
-    chrome.storage.onChanged.addListener((changes, area) => {
+    (globalThis.ExtChanges ? ExtChanges.on : f => chrome.storage.onChanged.addListener(f))((changes, area) => {   // in a page: from the background (changes.js)
       if (area === "local" && changes[STORAGE_KEY]) fn(normalize(changes[STORAGE_KEY].newValue));
     });
   }

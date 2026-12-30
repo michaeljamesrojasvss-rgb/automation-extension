@@ -7,7 +7,7 @@
 // without it a variable keeps its last value, and Tasks > {{ }} offers "Allow".
 (() => {
   const MENU_ID = "pagevars-save";
-  const FILES = ["vars/vars-core.js", "vars/vars-page.js"];
+  const FILES = ["changes.js", "vars/vars-core.js", "vars/vars-page.js"];
   const ICON = "tasks/timer-128.png";
   const PER_VAR_TABS = 6;
 

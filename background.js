@@ -1,4 +1,5 @@
-importScripts("settings.js", "runs.js", "alert/alert-config.js", "alert/alert-background.js", "bridge/broker.js", "details.js", "stamp/stamp-config.js", "stamp/stamp-background.js", "tasks/tasks-background.js", "tasks/edge-background.js", "tasks/modal-background.js", "speak/speak-text.js", "speak/speak-background.js", "circle/circle-core.js", "circle/circle-background.js", "inbox/inbox-core.js", "inbox/inbox-background.js", "vars/vars-core.js", "vars/vars-background.js");
+importScripts("changes.js", "settings.js", "runs.js", "alert/alert-config.js", "alert/alert-background.js", "bridge/broker.js", "details.js", "stamp/stamp-config.js", "stamp/stamp-background.js", "tasks/tasks-background.js", "tasks/edge-background.js", "tasks/modal-background.js", "speak/speak-text.js", "speak/speak-background.js", "circle/circle-core.js", "circle/circle-background.js", "inbox/inbox-core.js", "inbox/inbox-background.js", "vars/vars-core.js", "vars/vars-background.js");
+ExtChanges.relay();                        // saved-setting changes to the scripts in web pages (changes.js)
 
 // ===================== CONFIG =====================
 const SF_SEARCH_PREFIX = "https://case-snow.lightning.force.com/one/one.app#";

@@ -41,8 +41,9 @@ importScripts("tasks/tasks-store.js", "tasks/timers.js");
   const serial = fn => (busy = busy.then(fn, fn).catch(err => console.warn("Tasks timers:", err)));
 
   // One alarm per running timer, at its due time; the minute tick for the rest.
-  async function reschedule() {
-    const doc = await TaskStore.load();
+  // doc: the saved list when the caller already has it (a change event brings it), so it isn't read again.
+  async function reschedule(given) {
+    const doc = given || await TaskStore.load();
     const want = new Map();
     for (const it of TaskTimers.list(doc)) if (it.state === "running") want.set(ALARM + it.node.id, +new Date(it.node.timer.dueAt));
     for (const a of await chrome.alarms.getAll()) {
@@ -168,14 +169,15 @@ importScripts("tasks/tasks-store.js", "tasks/timers.js");
   });
 
   // ---------------- keep in step ----------------
-  let soon = 0;
+  let soon = 0, changed = null;                  // changed: the list the last change event brought (read no second time)
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local" || !(changes[TaskStore.STORAGE_KEY] || changes[TaskTimers.SETTINGS_KEY])) return;
     if (changes[TaskTimers.SETTINGS_KEY]) serial(() => tidy(true));    // e.g. fewer days: archive now
+    if (changes[TaskStore.STORAGE_KEY]) changed = TaskStore.normalize(changes[TaskStore.STORAGE_KEY].newValue);
     clearTimeout(soon);
-    soon = setTimeout(() => serial(reschedule), 300);
+    soon = setTimeout(() => serial(() => { const d = changed; changed = null; return reschedule(d); }), 300);
   });
-  chrome.runtime.onStartup.addListener(() => { serial(() => tidy(true)); serial(reschedule); });
-  chrome.runtime.onInstalled.addListener(() => { serial(() => tidy(true)); serial(reschedule); });
-  serial(reschedule);
+  chrome.runtime.onStartup.addListener(() => { serial(() => tidy(true)); serial(() => reschedule()); });
+  chrome.runtime.onInstalled.addListener(() => { serial(() => tidy(true)); serial(() => reschedule()); });
+  serial(() => reschedule());
 })();

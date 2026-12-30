@@ -6,7 +6,7 @@ globalThis.StampConfig = globalThis.StampConfig || (() => {
   const COMMAND = "insert-timestamp";            // must match the "commands" key in manifest.json
   const MENU_ID = "wo-insert-timestamp";
   const CONTENT_SCRIPT_ID = "wo-stamp";
-  const CONTENT_SCRIPT_FILES = ["stamp/stamp-config.js", "stamp/stamp-tokens.js", "stamp/stamp-format.js", "stamp/stamp-insert.js", "stamp/stamp-content.js"];
+  const CONTENT_SCRIPT_FILES = ["changes.js", "stamp/stamp-config.js", "stamp/stamp-tokens.js", "stamp/stamp-format.js", "stamp/stamp-insert.js", "stamp/stamp-content.js"];
   const MSG = { INSERT: "stamp:insert", OPEN_SETTINGS: "stamp:openSettings" };
   const SETTINGS_HASH = "#stamp";
 
@@ -97,7 +97,7 @@ globalThis.StampConfig = globalThis.StampConfig || (() => {
   }
   async function save(s) { await chrome.storage.local.set({ [STORAGE_KEY]: normalize(s) }); }
   function onChange(cb) {
-    chrome.storage.onChanged.addListener((changes, area) => {
+    (globalThis.ExtChanges ? ExtChanges.on : f => chrome.storage.onChanged.addListener(f))((changes, area) => {   // in a page: from the background (changes.js)
       if (area === "local" && changes[STORAGE_KEY]) cb(normalize(changes[STORAGE_KEY].newValue));
     });
   }

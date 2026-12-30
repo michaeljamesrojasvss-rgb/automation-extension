@@ -71,6 +71,23 @@
   const rowOf = id => document.querySelector(`.row[data-id="${CSS.escape(id)}"]`);
   const visibleRows = () => [...document.querySelectorAll("#lists .row")].filter(r => r.offsetParent);
   const save = fn => TaskStore.mutate(fn);
+  // A change shown here at once, on this view's copy, and then saved (Settings: showAtOnce). The saved copy then
+  // redraws every view as usual, this one too, so what shows is always what was saved in the end.
+  // Only for changes that name their tasks by id: one that puts a ready-made task object in would share it.
+  // While such changes are still being saved, a saved copy from before them would undo them on screen for a moment,
+  // so it waits (savedDoc) and is drawn once this view's saves are all done.
+  let saving = 0, savedDoc = null;
+  const saveNow = fn => {
+    if (!settings.showAtOnce) return save(fn);
+    // on a copy: a change reads the task it was made on (like !n.done) again when it is saved, so that task must not
+    // have changed by then
+    try { const copy = structuredClone(doc); fn(copy); render(copy); } catch (e) { console.warn("Tasks: shown once saved instead", e); }
+    saving++;
+    return save(fn)
+      .catch(async e => { savedDoc = await TaskStore.load(); throw e; })         // not saved: show what is
+      .finally(() => { if (--saving === 0 && savedDoc) { const d = savedDoc; savedDoc = null; render(d); } });
+  };
+  const takeSaved = d => { if (saving) savedDoc = d; else render(d); };
   // A text box that grows with its lines.
   const autoGrow = ta => { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + 2 + "px"; };
   // Types a real Tab character where the cursor is (works in text boxes and while editing a title; Ctrl+Z undoes it).
@@ -350,7 +367,7 @@
   async function toggleNA(n) {
     const before = TaskStore.stateOf(doc, n.id);
     focusId = n.id;
-    const r = await save(d => TaskTimers.setCancelled(d, n.id, !n.cancelled, new Date(), settings.foldDone, settings.parentDone));
+    const r = await saveNow(d => TaskTimers.setCancelled(d, n.id, !n.cancelled, new Date(), settings.foldDone, settings.parentDone));
     handleAsk(r);
     if (!n.cancelled) toast(`"${n.title}" marked N/A` + (r.parents.length ? `, and ${parentNames(r.parents)} done` : ""),
       () => save(d => { TaskTimers.undoParents(d, r.parents); return TaskStore.restoreState(d, n.id, before); }));
@@ -767,7 +784,7 @@
     const box = document.querySelector(".composer textarea");
     if (box) box.value = "";
     composer = { mode: "after", anchorId: id, focus: true };   // the next one goes right below the new task
-    const added = await save(d => mode === "child" ? TaskStore.addChild(d, anchorId, text, undefined, id) : TaskStore.addAfter(d, anchorId, text, undefined, id));
+    const added = await saveNow(d => mode === "child" ? TaskStore.addChild(d, anchorId, text, undefined, id) : TaskStore.addAfter(d, anchorId, text, undefined, id));
     if (!added) { composer = null; redraw(); }
   }
 
@@ -798,9 +815,10 @@
     input.value = "";
     autoGrow(input);
     const z = zoomId();
-    if (z && TaskStore.find(doc, z)) await save(d => TaskStore.addChild(d, z, title));
-    else if (mode === "page" && pageIsWeb()) await save(d => TaskStore.addPageTask(d, page.url, title, new Date(), undefined, settings.linkMatch));
-    else await save(d => TaskStore.addTask(d, title));
+    const id = TaskStore.newNode("x").id;           // made here, so the task shown at once and the saved one are the same
+    if (z && TaskStore.find(doc, z)) await saveNow(d => TaskStore.addChild(d, z, title, undefined, id));
+    else if (mode === "page" && pageIsWeb()) await saveNow(d => TaskStore.addPageTask(d, page.url, title, new Date(), id, settings.linkMatch));
+    else await saveNow(d => TaskStore.addTask(d, title, undefined, id));
     input.focus();
   }
 
@@ -929,7 +947,7 @@
       .then(() => { if (foldsPending.get(n.id) === mine) foldsPending.delete(n.id); });
     return foldChain;
   }
-  const act = (n, fn) => { focusId = n.id; return save(fn).then(r => { tellParents(r); tellRepeats(r); handleAsk(r); return r; }); };
+  const act = (n, fn) => { focusId = n.id; return saveNow(fn).then(r => { tellParents(r); tellRepeats(r); handleAsk(r); return r; }); };
 
   // Says a recurring task's round is done and its timer started again; Undo puts it back as it was.
   function tellRepeats(r) {
@@ -979,7 +997,7 @@
       const text = t.textContent;
       editingId = "";
       focusId = n.id;
-      if (!cancelled && text.trim() && TaskStore.cleanTitle(text) !== n.title) await save(d => TaskStore.setTitle(d, n.id, text));
+      if (!cancelled && text.trim() && TaskStore.cleanTitle(text) !== n.title) await saveNow(d => TaskStore.setTitle(d, n.id, text));
       else titleInto(t, n.title);
       if (pendingDoc) { const d = pendingDoc; pendingDoc = null; render(d); }
       focusSelected();
@@ -1053,7 +1071,7 @@
     const rows = visibleRows(), i = rows.findIndex(r => r.dataset.id === id);
     const next = rows[i + 1] && !TaskStore.isInside(doc, id, rows[i + 1].dataset.id) ? rows[i + 1] : rows[i - 1];
     focusId = next ? next.dataset.id : "";
-    const removed = await save(d => TaskStore.removeTask(d, id));
+    const removed = await saveNow(d => TaskStore.removeTask(d, id));
     if (!removed) return;
     const under = TaskStore.countUnder(removed.node);
     toast(`Removed "${removed.node.title}"` + (under ? ` and ${under} sub-task${under > 1 ? "s" : ""}` : ""), () => {
@@ -1310,6 +1328,7 @@
     $("setClosedShown").value = settings.closedShown;
     $("setArchiveDays").value = settings.archiveDays;
     $("setHistoryKeep").value = settings.historyKeep;
+    $("setShowAtOnce").checked = settings.showAtOnce;
     $("setSearchOn").checked = settings.searchOn;
     $("setSearchKey").value = settings.searchKey;
     $("setFoldKey").value = settings.foldKey;
@@ -1471,7 +1490,7 @@
     await TasksModal.save(modalNew);
     const alertPos = $("setAlertPos").value, alertNow = await AlertConfig.load();
     await AlertConfig.save(alertPos === "system" ? Object.assign(alertNow, { style: "system" }) : Object.assign(alertNow, { style: "window", position: alertPos }));
-    await TaskTimers.saveSettings({ quick, snoozes, alertMode, alertSnoozes, remind, foldDone: $("setFold").checked, parentDone: $("setParentDone").checked, copyMarks: $("setCopyMarks").checked, foldKey: $("setFoldKey").value.trim(),
+    await TaskTimers.saveSettings({ quick, snoozes, alertMode, alertSnoozes, remind, foldDone: $("setFold").checked, parentDone: $("setParentDone").checked, copyMarks: $("setCopyMarks").checked, showAtOnce: $("setShowAtOnce").checked, foldKey: $("setFoldKey").value.trim(),
       linkMatch: $("setLinkMatch").value, linkIgnoreQuery: $("setLinkQuery").checked, linkIgnoreHash: !$("setLinkHash").checked, ...nums, ...search, priorities: editLevels.map(l => ({ id: l.id, name: l.name.trim(), color: l.color })) });
   }
 
@@ -1820,7 +1839,7 @@
     const id = dragId, where = dropZone(e, row);
     endDrag();
     focusId = id;
-    save(d => TaskStore.moveTo(d, id, n.id, where));
+    saveNow(d => TaskStore.moveTo(d, id, n.id, where));
   }
 
   // ---------------- page ----------------
@@ -2303,7 +2322,7 @@
   keyBox($("setSearchKey"));
   keyBox($("setFoldKey"));
 
-  TaskStore.onChange(render);
+  TaskStore.onChange(takeSaved);
   (async () => {
     // everything the first drawing needs, read at once (one after another, the reads added up before anything showed)
     const [pv, vc, st, d, tasks, ai] = await Promise.all([PageVars.load(), PageVars.loadConfirm(), TaskTimers.loadSettings(),

@@ -601,22 +601,38 @@ globalThis.TaskStore = globalThis.TaskStore || (() => {
   }
   const save = doc => chrome.storage.local.set({ [STORAGE_KEY]: doc });
 
+  // One save at a time, across every open view and the background: without it, two changes made close together
+  // both read the same copy and the second save drops the first. The browser's lock is shared by all the
+  // extension's pages and its background; where there is none (tests), saves from this view still wait in line.
+  const SAVE_LOCK = "tasks-save";
+  let line = Promise.resolve();
+  function oneAtATime(fn) {
+    const locks = globalThis.navigator && navigator.locks;
+    if (locks && locks.request) return locks.request(SAVE_LOCK, fn);
+    const run = line.then(fn, fn);
+    line = run.catch(() => {});
+    return run;
+  }
   // Reads the latest copy, changes it and saves it, so several open views don't overwrite each other.
-  async function mutate(fn) {
-    const doc = await load();
-    const result = fn(doc);
-    await save(doc);
-    return result;
+  function mutate(fn) {
+    return oneAtATime(async () => {
+      const doc = await load();
+      const result = fn(doc);
+      await save(doc);
+      return result;
+    });
   }
 
   const loadArchive = async () => normalize((await chrome.storage.local.get(ARCHIVE_KEY))[ARCHIVE_KEY]);
   const loadArchiveInfo = async () => normArchiveInfo((await chrome.storage.local.get(ARCHIVE_INFO_KEY))[ARCHIVE_INFO_KEY]);
   // Reads the latest archive, changes it and saves it (with its size).
-  async function mutateArchive(fn) {
-    const arch = await loadArchive();
-    const result = fn(arch);
-    await chrome.storage.local.set({ [ARCHIVE_KEY]: arch, [ARCHIVE_INFO_KEY]: { count: arch.tasks.length } });
-    return result;
+  function mutateArchive(fn) {
+    return oneAtATime(async () => {
+      const arch = await loadArchive();
+      const result = fn(arch);
+      await chrome.storage.local.set({ [ARCHIVE_KEY]: arch, [ARCHIVE_INFO_KEY]: { count: arch.tasks.length } });
+      return result;
+    });
   }
 
   // Moves closed tasks older than days into the archive and trims timer histories to keep entries.

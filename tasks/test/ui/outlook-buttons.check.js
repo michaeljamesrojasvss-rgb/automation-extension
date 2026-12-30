@@ -30,6 +30,9 @@ const server = http.createServer((req, res) => {
   page.on("pageerror", e => fails.push("page error: " + e.message));
   await page.addInitScript(stub, { tasks: [], extra: { outlookCat: { enabled: true, readBtn: true, active: "Done", list: ["Done"] } } });
   await page.goto(`http://127.0.0.1:${server.address().port}/__o.html`);
+  await page.addScriptTag({ url: "/changes.js" });
+  // the stand-in has no background to pass setting changes on (changes.js), so the page hears them straight from storage
+  await page.evaluate(() => { ExtChanges.on = f => chrome.storage.onChanged.addListener(f); });
   for (const js of ["prompt.js", "md.js", "bridge/client.js", "speed-config.js", "outlook-cat.js"]) await page.addScriptTag({ url: "/" + js });
   await page.waitForTimeout(800);
   const counts = () => page.evaluate(() => {

@@ -7,7 +7,7 @@ globalThis.TasksModal = globalThis.TasksModal || (() => {
   const OPEN_KEY = "tasksModalOpen";             // { open, at }: shared open / closed, when "keep it open across pages" is on
   const VIEW = "modal";                          // tasks.html?view=modal
   const ALL_SITES = "https://*/*";               // must be in optional_host_permissions
-  const SCRIPT_FILES = ["tasks/modal-config.js", "tasks/modal-content.js"];
+  const SCRIPT_FILES = ["changes.js", "tasks/modal-config.js", "tasks/modal-content.js"];
   const MSG = {
     CLOSE: "tasksModal:close",                   // Tasks page / background -> top frame: close the pop-up
     TOGGLE: "tasksModal:toggle",                 // background (Alt+Shift+T) -> top frame: open or close it
@@ -185,7 +185,7 @@ globalThis.TasksModal = globalThis.TasksModal || (() => {
   const load = async () => normalize((await chrome.storage.local.get(STORAGE_KEY))[STORAGE_KEY]);
   const save = s => chrome.storage.local.set({ [STORAGE_KEY]: normalize(s) });
   function onChange(cb) {
-    chrome.storage.onChanged.addListener((changes, area) => {
+    (globalThis.ExtChanges ? ExtChanges.on : f => chrome.storage.onChanged.addListener(f))((changes, area) => {   // in a page: from the background (changes.js)
       if (area === "local" && changes[STORAGE_KEY]) cb(normalize(changes[STORAGE_KEY].newValue));
     });
   }
@@ -193,7 +193,7 @@ globalThis.TasksModal = globalThis.TasksModal || (() => {
   const loadOpen = async () => { const v = (await chrome.storage.local.get(OPEN_KEY))[OPEN_KEY]; return !!(v && v.open === true); };
   const saveOpen = open => chrome.storage.local.set({ [OPEN_KEY]: { open: !!open, at: Date.now() } });
   function onOpenChange(cb) {
-    chrome.storage.onChanged.addListener((changes, area) => {
+    (globalThis.ExtChanges ? ExtChanges.on : f => chrome.storage.onChanged.addListener(f))((changes, area) => {
       if (area === "local" && changes[OPEN_KEY]) cb(!!(changes[OPEN_KEY].newValue && changes[OPEN_KEY].newValue.open === true));
     });
   }

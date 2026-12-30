@@ -18,7 +18,10 @@ importScripts("tasks/modal-config.js");
   async function register() {
     const s = await TasksModal.load();
     const want = s.on && s.allSites && await chrome.permissions.contains({ origins: [ALL_SITES] });
-    const have = (await chrome.scripting.getRegisteredContentScripts({ ids: [SCRIPT_ID] })).length > 0;
+    const got = await chrome.scripting.getRegisteredContentScripts({ ids: [SCRIPT_ID] });
+    const have = got.length > 0;
+    // registered by an older version with other files: bring the file list up to date
+    if (want && have && JSON.stringify(got[0].js) !== JSON.stringify(SCRIPT_FILES)) await chrome.scripting.updateContentScripts([{ id: SCRIPT_ID, js: SCRIPT_FILES }]);
     if (want && !have) {
       await chrome.scripting.registerContentScripts([{
         id: SCRIPT_ID, js: SCRIPT_FILES, matches: [ALL_SITES], excludeMatches: EXCLUDE, allFrames: true,

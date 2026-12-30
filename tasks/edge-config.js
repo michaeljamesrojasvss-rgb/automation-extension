@@ -28,7 +28,7 @@ globalThis.TasksEdge = globalThis.TasksEdge || (() => {
   const load = async () => normalize((await chrome.storage.local.get(STORAGE_KEY))[STORAGE_KEY]);
   const save = s => chrome.storage.local.set({ [STORAGE_KEY]: normalize(s) });
   function onChange(cb) {
-    chrome.storage.onChanged.addListener((changes, area) => {
+    (globalThis.ExtChanges ? ExtChanges.on : f => chrome.storage.onChanged.addListener(f))((changes, area) => {   // in a page: from the background (changes.js)
       if (area === "local" && changes[STORAGE_KEY]) cb(normalize(changes[STORAGE_KEY].newValue));
     });
   }

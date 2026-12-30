@@ -390,6 +390,8 @@
     <label class="frow">Archive closed tasks after <input id="setArchiveDays" type="number" min="0" max="36500"> days (0 = never)</label>
     <p class="hint">Archived tasks keep everything; open 📦 under Closed to search, copy or put one back. Nothing is deleted.</p>
     <label class="frow">Keep the last <input id="setHistoryKeep" type="number" min="0" max="100000"> timer events of each task</label>
+    <label class="frow"><input id="setShowAtOnce" type="checkbox"> Show ticks, new tasks and other changes at once, before they're saved</label>
+    <p class="hint">Saving the whole list takes a moment when it is big; with this on you don't wait for it. Other views show the change once it is saved.</p>
     <h4>Connected pages</h4>
     <label class="frow">Connecting a page matches <select id="setLinkMatch"><option value="exact">Only that page</option><option value="under">That page and every page under it</option></select></label>
     <label class="frow"><input id="setLinkQuery" type="checkbox"> Ignore the ?query part of addresses (…/wo?id=1 counts as …/wo?id=2)</label>

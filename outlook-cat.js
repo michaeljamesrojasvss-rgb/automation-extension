@@ -718,7 +718,7 @@
     answers = d.outlookAnswers || {};
     applyCfg(d.outlookCat);
   });
-  chrome.storage.onChanged.addListener((ch, area) => {
+  ExtChanges.on((ch, area) => {               // from the background (changes.js), without the tasks list
     if (area !== "local") return;
     if (ch.outlookEmails) { captured = new Set(Object.keys(ch.outlookEmails.newValue || {})); refreshButtons(); }
     if (ch.outlookAnswers) {
